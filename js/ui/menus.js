@@ -1,0 +1,727 @@
+// Menu flow from the brief: (account) -> Power Mode -> Game Mode -> Nation -> battle,
+// plus the Rivals lobby. Accounts and lobbies need the game server (server/Code.gs);
+// without it the game runs offline as a guest with Solo only.
+
+import { NATIONS, NATION_BY_ID, EQUAL_STATS } from '../data/nations.js';
+import { UNITS } from '../data/units.js';
+import { drawFlag } from '../flags.js';
+import { icon, esc } from './icons.js';
+import { api, canStartLobby, isInviteCode } from '../net/api.js';
+
+const STEPS = ['power', 'game', 'nation'];
+const STEP_NAMES = { power: 'Power mode', game: 'Game mode', nation: 'Nation' };
+const BACK = {
+  signin: 'title', register: 'title', forgot: 'signin', code: 'signin', newpass: 'signin', profile: 'title',
+  power: 'title', game: 'power', nation: 'game', rivals: 'game',
+};
+const POLL_MS = 4000;
+
+export class Menus {
+  constructor(root, { onStart, onIntro = null, sound = null, state = {} }) {
+    this.root = root;
+    this.onStart = onStart;
+    this.onIntro = onIntro;
+    this.sound = sound;
+    this.state = { screen: 'title', power: null, game: null, nationId: null, players: 4, ...state };
+    this.notice = null;     // one-time message shown on the next screen
+    this.resetToken = null; // kept out of state so it is never saved
+    this.poll = null;
+    const s = this.state;
+    if (s.screen === 'newpass' || s.screen === 'code') s.screen = 'signin';
+    if (s.screen === 'loading') s.screen = s.rivalsPlayers ? 'rivals' : 'nation';
+    delete s.rivalsPlayers;
+    delete s.tutorial;
+    if (!api.online() && ['signin', 'register', 'forgot', 'profile', 'lobby'].includes(s.screen)) s.screen = 'title';
+
+    this._click = (e) => {
+      const b = e.target.closest('[data-go]');
+      if (b && this.root.contains(b) && !b.disabled) {
+        this.sound?.ui('click');
+        this.go(b.dataset.go, b.dataset, b);
+      }
+    };
+    this._submit = (e) => {
+      const f = e.target.closest('form[data-form]');
+      if (!f || !this.root.contains(f)) return;
+      e.preventDefault();
+      this.submit(f.dataset.form, f);
+    };
+    root.addEventListener('click', this._click);
+    root.addEventListener('submit', this._submit);
+    this.render();
+
+    if (api.signedIn()) {
+      api.refresh().then(() => { if (this.state.screen === 'title') this.render(); }).catch((err) => {
+        if (err.code === 'signed_out') { this.notice = { text: err.message }; this.render(); }
+      });
+    }
+  }
+
+  dispose() {
+    this.stopPolling();
+    this.root.removeEventListener('click', this._click);
+    this.root.removeEventListener('submit', this._submit);
+    this.root.innerHTML = '';
+    this.disposed = true;
+  }
+
+  go(action, d, el) {
+    const s = this.state;
+    switch (action) {
+      case 'play': s.screen = 'power'; break;
+      case 'guest': s.guest = true; s.screen = 'power'; break;
+      case 'signin': s.after = d.after || null; s.screen = 'signin'; break;
+      case 'register': s.screen = 'register'; break;
+      case 'forgot': s.screen = 'forgot'; break;
+      case 'profile': s.screen = 'profile'; break;
+      case 'back':
+        if (s.screen === 'lobby') { this.leaveLobby(); return; }
+        s.screen = BACK[s.screen] || 'title';
+        break;
+      case 'power': s.power = d.v; s.screen = 'game'; break;
+      case 'game': s.game = d.v; s.screen = d.v === 'rivals' ? 'rivals' : 'nation'; break;
+      case 'nation': s.nationId = d.v; break;
+      case 'players': s.players = Math.max(2, Math.min(12, s.players + Number(d.v))); break;
+      case 'deploy': {
+        if (!s.nationId) return;
+        const others = NATIONS.filter((n) => n.id !== s.nationId);
+        const opponentId = others[Math.floor(Math.random() * others.length)].id;
+        s.screen = 'loading';
+        s.tutorial = false;
+        s.opponentId = opponentId;
+        this.render();
+        setTimeout(() => this.onStart({ kind: 'solo', power: s.power, nationId: s.nationId, opponentId, seed: Math.floor(Math.random() * 1e9) }), 60);
+        return;
+      }
+      case 'tutorial': {
+        const [a, b] = [...NATIONS].sort(() => Math.random() - 0.5);
+        s.screen = 'loading';
+        s.nationId = a.id;
+        s.opponentId = b.id;
+        s.tutorial = true;
+        this.render();
+        setTimeout(() => this.onStart({ kind: 'tutorial', power: 'equal', nationId: a.id, opponentId: b.id, seed: Math.floor(Math.random() * 1e9) }), 60);
+        return;
+      }
+      case 'intro': this.onIntro?.({ screen: 'title' }); return;
+      case 'sound': this.sound?.unlock(); this.sound?.toggle(); break;
+      case 'music': this.sound?.unlock(); this.sound?.toggleMusic(); break;
+      case 'enter-battle': if (s.lobby) this.enterBattle(s.lobby, true); return;
+      case 'rejoin': {
+        const saved = this.savedBattle();
+        if (!saved) return;
+        this.task(el, () => api.lobbyState(saved.code), (lobby) => this.openLobby(lobby));
+        return;
+      }
+      // Server actions
+      case 'resend': this.task(el, () => api.requestCode(s.email), (r) => this.say(r.message || 'A new code is on its way.', 'ok')); return;
+      case 'logout': this.task(el, () => api.logout(), () => { s.screen = 'title'; s.guest = false; this.notice = { text: 'You are signed out.', kind: 'ok' }; this.render(); }); return;
+      case 'create-lobby': this.task(el, () => api.createLobby(s.players, s.power || 'equal'), (lobby) => this.openLobby(lobby)); return;
+      case 'lobby-nation': this.task(el, () => api.pickNation(s.lobby.code, d.v), (lobby) => this.showLobby(lobby)); return;
+      case 'approve': this.task(el, () => api.setApproval(s.lobby.code, d.v === '1'), (lobby) => this.showLobby(lobby)); return;
+      case 'start-lobby': this.task(el, () => api.startLobby(s.lobby.code), (lobby) => this.showLobby(lobby)); return;
+      case 'copy-code': this.copyCode(el); return;
+      default: return;
+    }
+    this.render();
+  }
+
+  // Runs a server call for a button: disables it, shows errors in the screen's message line.
+  async task(el, call, done) {
+    if (el) el.disabled = true;
+    this.say('');
+    try {
+      const result = await call();
+      if (!this.disposed) done(result);
+    } catch (err) {
+      if (this.disposed) return;
+      if (err.code === 'signed_out') return this.toSignIn(err.message);
+      this.say(err.message);
+    } finally {
+      if (el && el.isConnected) el.disabled = false;
+    }
+  }
+
+  async submit(kind, form) {
+    const s = this.state;
+    const f = Object.fromEntries(new FormData(form).entries());
+    const btn = form.querySelector('button[type=submit]');
+    const msg = form.querySelector('.msg');
+    const fail = (text) => { if (msg) { msg.className = 'msg'; msg.textContent = text; } };
+    if ((kind === 'register' || kind === 'newpass') && f.password !== f.confirm) return fail("The two passwords don't match.");
+    if (kind === 'join' && !isInviteCode(f.code)) return fail('Invitation codes are 6 letters and numbers.');
+    if (msg) msg.textContent = '';
+    btn.disabled = true;
+    const label = btn.textContent;
+    btn.textContent = 'Working…';
+    try {
+      switch (kind) {
+        case 'signin':
+          s.email = f.email.trim();
+          await api.login(f.email, f.password);
+          s.guest = false;
+          s.screen = s.after || 'title';
+          s.after = null;
+          break;
+        case 'register':
+          await api.register({ firstName: f.firstName, lastName: f.lastName, dob: f.dob, email: f.email, nickname: f.nickname, password: f.password });
+          s.guest = false;
+          s.screen = 'title';
+          this.notice = { text: `Welcome, ${api.player().nickname}. Your account is ready.`, kind: 'ok' };
+          break;
+        case 'forgot': {
+          s.email = f.email.trim();
+          const r = await api.requestCode(s.email);
+          this.notice = { text: r.message, kind: 'ok' };
+          s.screen = 'code';
+          break;
+        }
+        case 'code': {
+          const r = await api.verifyCode(s.email, f.code);
+          this.resetToken = r.resetToken;
+          this.notice = { text: `Code accepted. Choose a new password within ${r.minutes} minutes.`, kind: 'ok' };
+          s.screen = 'newpass';
+          break;
+        }
+        case 'newpass':
+          await api.resetPassword(s.email, this.resetToken, f.password);
+          this.resetToken = null;
+          s.guest = false;
+          s.screen = 'title';
+          this.notice = { text: 'Password changed and account unlocked. You are signed in.', kind: 'ok' };
+          break;
+        case 'profile':
+          await api.updateProfile(f.nickname);
+          this.notice = { text: 'Nickname saved.', kind: 'ok' };
+          break;
+        case 'join': {
+          const lobby = await api.joinLobby(f.code.trim().toUpperCase());
+          this.openLobby(lobby);
+          return;
+        }
+      }
+      this.render();
+    } catch (err) {
+      if (this.disposed) return;
+      if (kind === 'signin' && err.code === 'locked') {
+        s.email = err.data.email || f.email;
+        this.notice = { text: err.message };
+        s.screen = 'code';
+        return this.render();
+      }
+      if (err.code === 'signed_out') return this.toSignIn(err.message);
+      if (err.code === 'reset_expired') {
+        this.notice = { text: err.message };
+        s.screen = 'forgot';
+        return this.render();
+      }
+      if (form.isConnected) {
+        btn.disabled = false;
+        btn.textContent = label;
+        fail(err.message);
+        if (kind === 'signin' || kind === 'code') form.querySelector(kind === 'signin' ? '[name=password]' : '[name=code]').value = '';
+      }
+    }
+  }
+
+  toSignIn(text) {
+    this.stopPolling();
+    this.notice = { text };
+    this.state.screen = 'signin';
+    this.render();
+  }
+
+  // Message line of the current screen (outside forms).
+  say(text, kind = '') {
+    const el = this.root.querySelector('.screen-msg');
+    if (!el) return;
+    el.className = `screen-msg msg ${kind}`;
+    el.textContent = text;
+  }
+
+  render() {
+    const s = this.state;
+    const html = {
+      title: () => this.title(),
+      signin: () => this.signin(),
+      register: () => this.register(),
+      forgot: () => this.forgot(),
+      code: () => this.code(),
+      newpass: () => this.newpass(),
+      profile: () => this.profile(),
+      power: () => this.power(),
+      game: () => this.gameMode(),
+      nation: () => this.nation(),
+      rivals: () => this.rivals(),
+      lobby: () => this.lobby(),
+      loading: () => this.loading(),
+    }[s.screen]?.() ?? this.title();
+    this.root.innerHTML = `<div class="menu screen-${s.screen}">${html}</div>`;
+    this.notice = null;
+    if (s.screen === 'lobby' && s.lobby?.status === 'open') this.startPolling(); else this.stopPolling();
+    const first = this.root.querySelector('form [autofocus]');
+    if (first && matchMedia('(pointer: fine)').matches) first.focus();
+  }
+
+  noticeHtml() {
+    const n = this.notice;
+    return n ? `<p class="msg ${n.kind || ''}" role="status">${esc(n.text)}</p>` : '';
+  }
+
+  crumbs(current) {
+    const idx = STEPS.indexOf(current);
+    return `<div class="crumbs">
+      <button class="ibtn" data-go="back" aria-label="Back">${icon('back')}</button>
+      ${STEPS.map((st, i) => `<span class="${i === idx ? 'on' : i < idx ? 'done' : ''}">${i + 1}. ${STEP_NAMES[st]}</span>`).join('')}
+    </div>`;
+  }
+
+  backBar(label) {
+    return `<div class="crumbs"><button class="ibtn" data-go="back" aria-label="Back">${icon('back')}</button><span class="on">${esc(label)}</span></div>`;
+  }
+
+  // ---------------------------------------------------------------- title + accounts
+
+  title() {
+    const online = api.online();
+    const player = api.signedIn() ? api.player() : null;
+    let actions, foot;
+    if (!online) {
+      actions = '<button class="btn primary big" data-go="play">Play</button>';
+      foot = `<p class="guest">${icon('nation')} Playing offline as a guest: Solo only.</p>`;
+    } else if (player) {
+      actions = `<button class="btn primary big" data-go="play">Play</button>
+        <button class="btn big ghost" data-go="profile">${icon('user')} Profile</button>`;
+      foot = `<p class="guest">${icon('user')} <span>Signed in as <b>${esc(player.nickname)}</b></span></p>`;
+    } else {
+      actions = `<button class="btn primary big" data-go="signin">Sign in</button>
+        <button class="btn big" data-go="register">Create account</button>`;
+      foot = '<p class="guest"><button class="linkbtn" data-go="guest">Play Solo as a guest</button></p>';
+    }
+    return `<div class="title">
+      <div class="flags">${NATIONS.map((n) => `<img alt="" src="${drawFlag(n, 96).url}">`).join('')}</div>
+      <h1>12 Nations</h1>
+      <p class="tagline">Command one of twelve superpowers in a real-time war for survival. Every missile, every tank, every hospital has a price.</p>
+      ${this.noticeHtml()}
+      <div class="row center">${actions}</div>
+      ${foot}
+      <div class="row center extras">
+        <button class="btn ghost" data-go="tutorial">${icon('book')} Tutorial</button>
+        <button class="btn ghost" data-go="intro">${icon('film')} Watch intro</button>
+        <button class="ibtn" data-go="sound" aria-label="${this.sound?.muted ? 'Turn sound on' : 'Turn sound off'}" title="Sound effects">${icon(this.sound?.muted ? 'mute' : 'sound')}</button>
+        <button class="ibtn ${this.sound && !this.sound.musicOn ? 'off' : ''}" data-go="music" aria-label="${this.sound?.musicOn ? 'Turn music off' : 'Turn music on'}" title="Music">${icon('music')}</button>
+      </div>
+    </div>`;
+  }
+
+  savedBattle() {
+    try {
+      const b = JSON.parse(localStorage.getItem('12n-battle') || 'null');
+      return b && Date.now() - b.at < 6 * 3600000 ? b : null;
+    } catch { return null; }
+  }
+
+  // A started lobby: everyone goes into the battle. Seat 0 (the host) runs it.
+  enterBattle(L, manual = false) {
+    if (L.players?.length && L.players[0].seat === undefined) { this.say('Live battles need the latest server: paste the new server/Code.gs into Apps Script and publish a new version (see README).'); return; }
+    if (!L.matchToken || L.seat == null) { this.say('This browser has no seat in the match.'); return; }
+    if (this.entered === L.code && !manual) return;
+    this.entered = L.code;
+    const s = this.state;
+    this.stopPolling();
+    s.screen = 'loading';
+    s.rivalsPlayers = L.players.map((p) => ({ nationId: p.nationId, nickname: p.nickname, you: p.you }));
+    this.render();
+    setTimeout(() => this.onStart({
+      kind: 'rivals', power: L.powerMode, seed: L.seed,
+      rivals: { code: L.code, seat: L.seat, token: L.matchToken, players: L.players.map((p) => ({ nickname: p.nickname, nationId: p.nationId, seat: p.seat })) },
+    }), 80);
+  }
+
+  signin() {
+    const s = this.state;
+    return `<div class="auth">
+      ${this.backBar('Sign in')}
+      <h2>Sign in</h2>
+      ${this.noticeHtml()}
+      <form class="form" data-form="signin" novalidate>
+        <label>Email<input name="email" type="email" autocomplete="username" required value="${esc(s.email || '')}" autofocus></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+        <p class="msg" role="alert"></p>
+        <button class="btn primary" type="submit">Sign in</button>
+        <div class="links">
+          <button class="linkbtn" type="button" data-go="forgot">Forgot password?</button>
+          <button class="linkbtn" type="button" data-go="register">Create an account</button>
+        </div>
+      </form>
+      <p class="note">Three wrong passwords in a row lock the account. We then email a 6-digit code so you can unlock it and choose a new password.</p>
+    </div>`;
+  }
+
+  register() {
+    return `<div class="auth">
+      ${this.backBar('Create account')}
+      <h2>Create your account</h2>
+      ${this.noticeHtml()}
+      <form class="form" data-form="register" novalidate>
+        <div class="two">
+          <label>First name<input name="firstName" autocomplete="given-name" maxlength="40" required autofocus></label>
+          <label>Last name<input name="lastName" autocomplete="family-name" maxlength="40" required></label>
+        </div>
+        <label>Date of birth<input name="dob" type="date" autocomplete="bday" min="1900-01-01" max="${new Date().toISOString().slice(0, 10)}" required></label>
+        <label>Email<input name="email" type="email" autocomplete="email" required></label>
+        <label>Game nickname<input name="nickname" autocomplete="nickname" minlength="3" maxlength="16" required><small>3 to 16 characters. You can change it later in your profile.</small></label>
+        <div class="two">
+          <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+          <label>Repeat password<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
+        </div>
+        <p class="msg" role="alert"></p>
+        <button class="btn primary" type="submit">Create account</button>
+        <div class="links"><button class="linkbtn" type="button" data-go="signin">I already have an account</button></div>
+      </form>
+    </div>`;
+  }
+
+  forgot() {
+    return `<div class="auth">
+      ${this.backBar('Forgot password')}
+      <h2>Reset your password</h2>
+      ${this.noticeHtml()}
+      <form class="form" data-form="forgot" novalidate>
+        <p class="note">Enter your account's email. We'll send a 6-digit code that lets you choose a new password.</p>
+        <label>Email<input name="email" type="email" autocomplete="email" required value="${esc(this.state.email || '')}" autofocus></label>
+        <p class="msg" role="alert"></p>
+        <button class="btn primary" type="submit">Email me a code</button>
+      </form>
+    </div>`;
+  }
+
+  code() {
+    return `<div class="auth">
+      ${this.backBar('Enter code')}
+      <h2>Check your email</h2>
+      ${this.noticeHtml()}
+      <form class="form" data-form="code" novalidate>
+        <label>6-digit code sent to ${esc(this.state.email || 'your email')}
+          <input class="code-input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required autofocus></label>
+        <p class="msg" role="alert"></p>
+        <button class="btn primary" type="submit">Verify code</button>
+        <div class="links"><button class="linkbtn" type="button" data-go="resend">Send a new code</button></div>
+        <p class="screen-msg msg" role="status"></p>
+      </form>
+      <p class="note">The code works for 15 minutes. Check your spam folder if it doesn't arrive.</p>
+    </div>`;
+  }
+
+  newpass() {
+    return `<div class="auth">
+      ${this.backBar('New password')}
+      <h2>Choose a new password</h2>
+      ${this.noticeHtml()}
+      <form class="form" data-form="newpass" novalidate>
+        <label>New password<input name="password" type="password" autocomplete="new-password" minlength="8" required autofocus></label>
+        <label>Repeat new password<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
+        <p class="msg" role="alert"></p>
+        <button class="btn primary" type="submit">Save and sign in</button>
+      </form>
+      <p class="note">Saving unlocks your account and signs out your other devices. This page works once.</p>
+    </div>`;
+  }
+
+  profile() {
+    const p = api.player();
+    if (!p) return this.signin();
+    return `<div class="auth">
+      ${this.backBar('Profile')}
+      <h2>${esc(p.nickname)}</h2>
+      ${this.noticeHtml()}
+      <dl class="facts">
+        <dt>Name</dt><dd>${esc(p.firstName)} ${esc(p.lastName)}</dd>
+        <dt>Email</dt><dd>${esc(p.email)}</dd>
+        <dt>Date of birth</dt><dd>${esc(p.dob)}</dd>
+      </dl>
+      <form class="form" data-form="profile" novalidate>
+        <label>Game nickname<input name="nickname" value="${esc(p.nickname)}" minlength="3" maxlength="16" required></label>
+        <p class="msg" role="alert"></p>
+        <button class="btn primary" type="submit">Save nickname</button>
+      </form>
+      <div class="row"><button class="btn ghost" data-go="logout">Sign out</button></div>
+      <p class="screen-msg msg" role="status"></p>
+    </div>`;
+  }
+
+  // ---------------------------------------------------------------- match setup
+
+  power() {
+    return `${this.crumbs('power')}
+    <h2>Choose the balance of power</h2>
+    <div class="cards two">
+      <button class="mode-card" data-go="power" data-v="equal">
+        <div class="art equal"><i></i><i></i></div>
+        <h3>Equal Mode</h3>
+        <p>A fair fight. Every nation gets the same resources, the same land, five identical buildings and five identical units.</p>
+        <ul><li>Victory comes from strategy alone</li><li>Mirrored terrain</li></ul>
+      </button>
+      <button class="mode-card" data-go="power" data-v="real">
+        <div class="art real"><i></i><i></i><i></i></div>
+        <h3>Real Mode</h3>
+        <p>The world as it is. Each nation starts with its real strengths and weaknesses: economy, oil, minerals, people, navy, air force and army.</p>
+        <ul><li>Asymmetric units, stats and maps</li><li>Builder plus four signature units</li></ul>
+      </button>
+    </div>`;
+  }
+
+  gameMode() {
+    const tag = !api.online() ? 'Needs game server' : api.signedIn() ? 'Lobbies open' : 'Sign in to play';
+    return `${this.crumbs('game')}
+    <h2>Choose how to play</h2>
+    <div class="cards three">
+      <button class="mode-card" data-go="game" data-v="solo">
+        <h3>Solo</h3>
+        <p>One on one against the computer. You pick your nation; the AI picks its own.</p>
+        <span class="pill-tag ok">Available</span>
+      </button>
+      <button class="mode-card" data-go="game" data-v="rivals">
+        <h3>Rivals</h3>
+        <p>A private match for 2 to 12 players. Share a 6-character invitation code by email or WhatsApp.</p>
+        <span class="pill-tag">${tag}</span>
+      </button>
+      <button class="mode-card" disabled>
+        <h3>Rivals Random</h3>
+        <p>Matchmaking with players around the world.</p>
+        <span class="pill-tag soon">Coming soon</span>
+      </button>
+    </div>`;
+  }
+
+  statBars(n) {
+    const s = this.state.power === 'equal' ? EQUAL_STATS : n.stats;
+    const avg = (...k) => k.reduce((a, x) => a + s[x], 0) / k.length;
+    const bars = [
+      ['Economy', s.economy], ['Military', avg('naval', 'air', 'ground', 'missile')],
+      ['Resources', avg('oil', 'minerals', 'land')], ['Society', avg('education', 'health', 'entertainment')],
+    ];
+    return `<div class="bars">${bars.map(([k, v]) => `<div><small>${k}</small><span><i style="width:${v.toFixed(0)}%"></i></span></div>`).join('')}</div>`;
+  }
+
+  nation() {
+    const s = this.state;
+    const sel = s.nationId ? NATION_BY_ID[s.nationId] : null;
+    const equal = s.power === 'equal';
+    const detail = sel ? `<div class="detail">
+        <img class="flag xl" alt="" src="${drawFlag(sel, 240).url}">
+        <div>
+          <h3>${esc(sel.name)}</h3>
+          ${equal ? '<p class="note">Equal Mode: every nation starts with identical resources, land, buildings and units.</p>' : `
+          <div class="sw"><div><h4>Strengths</h4><ul>${sel.strengths.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>
+          <div><h4>Weaknesses</h4><ul>${sel.weaknesses.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div></div>
+          <p class="note">Starts with: Builder, ${sel.startUnits.map((u) => esc(UNITS[u].name)).join(', ')}${sel.nuclear ? ' · Nuclear power' : ''}</p>`}
+          ${this.statBars(sel)}
+        </div>
+        <button class="btn primary big" data-go="deploy">Deploy ${icon('play')}</button>
+      </div>` : '<div class="detail empty"><p>Pick a nation to command. The computer will choose its own.</p></div>';
+    return `${this.crumbs('nation')}
+    <h2>Choose your nation <small>${equal ? 'Equal Mode' : 'Real Mode'} · Solo</small></h2>
+    <div class="nations">${NATIONS.map((n) => `
+      <button class="nation ${s.nationId === n.id ? 'on' : ''}" data-go="nation" data-v="${n.id}" style="--team:${n.color}">
+        <img class="flag" alt="" src="${drawFlag(n, 120).url}">
+        <b>${esc(n.name)}</b>
+        ${equal ? '' : `<small>${esc(n.strengths[0])}</small>`}
+      </button>`).join('')}
+    </div>
+    ${detail}`;
+  }
+
+  // ---------------------------------------------------------------- Rivals
+
+  rivals() {
+    const s = this.state;
+    const online = api.online();
+    const signedIn = api.signedIn();
+    const ready = online && signedIn;
+    let alert = '';
+    if (!online) alert = '<p class="msg">The game server is not connected, so Rivals is unavailable. Solo is fully playable.</p>';
+    else if (!signedIn) alert = `<p class="msg">Sign in to create or join a Rivals lobby. <button class="linkbtn" data-go="signin" data-after="rivals">Sign in</button></p>`;
+    const saved = ready ? this.savedBattle() : null;
+    return `${this.backBar('Rivals')}
+    <h2>Rivals: private match <small>${s.power === 'real' ? 'Real Mode' : 'Equal Mode'}</small></h2>
+    ${alert}
+    ${saved ? `<div class="row"><button class="btn primary" data-go="rejoin">${icon('play')} Return to battle ${esc(saved.code)}</button></div>` : ''}
+    <div class="cards two">
+      <div class="mode-card static">
+        <h3>Create a lobby</h3>
+        <p>Choose how many nations will fight. You'll get a 6-character code to share.</p>
+        <div class="stepper">
+          <button class="ibtn" data-go="players" data-v="-1" aria-label="Fewer players">−</button>
+          <b>${s.players}</b><span>players</span>
+          <button class="ibtn" data-go="players" data-v="1" aria-label="More players">${icon('plus')}</button>
+        </div>
+        <button class="btn primary" data-go="create-lobby" ${ready ? '' : 'disabled'}>Create lobby</button>
+      </div>
+      <form class="mode-card static" data-form="join" novalidate>
+        <h3>Join with a code</h3>
+        <p>Enter the code your host sent you.</p>
+        <input class="code" name="code" maxlength="6" placeholder="ABC234" autocomplete="off" autocapitalize="characters" spellcheck="false" ${ready ? '' : 'disabled'}>
+        <p class="msg" role="alert"></p>
+        <button class="btn" type="submit" ${ready ? '' : 'disabled'}>Join</button>
+      </form>
+    </div>
+    <p class="screen-msg msg" role="status"></p>
+    <ul class="rules">
+      <li>2 to 12 players. Last nation standing wins.</li>
+      <li>The host may start before everyone has joined only if every player who has joined approves. Never with fewer than 2.</li>
+      <li>Any player can surrender, after confirming.</li>
+    </ul>`;
+  }
+
+  openLobby(lobby) {
+    this.state.lobby = lobby;
+    this.state.screen = 'lobby';
+    this.render();
+    if (lobby.status === 'started') this.enterBattle(lobby);
+  }
+
+  showLobby(lobby) {
+    if (this.state.screen !== 'lobby') return;
+    this.state.lobby = lobby;
+    this.render();
+    if (lobby.status === 'started') this.enterBattle(lobby);
+  }
+
+  startPolling() {
+    if (this.poll) return;
+    this.poll = setInterval(async () => {
+      const code = this.state.lobby?.code;
+      if (!code || this.polling) return;
+      this.polling = true;
+      try {
+        const lobby = await api.lobbyState(code);
+        if (!this.disposed && this.state.screen === 'lobby' && JSON.stringify(lobby) !== JSON.stringify(this.state.lobby)) this.showLobby(lobby);
+      } catch (err) {
+        if (err.code === 'signed_out') this.toSignIn(err.message);
+      } finally {
+        this.polling = false;
+      }
+    }, POLL_MS);
+  }
+
+  stopPolling() {
+    clearInterval(this.poll);
+    this.poll = null;
+  }
+
+  async leaveLobby() {
+    const s = this.state;
+    const code = s.lobby?.code;
+    this.stopPolling();
+    s.lobby = null;
+    s.screen = 'rivals';
+    this.render();
+    if (code) { try { await api.leaveLobby(code); } catch { /* the server clears old lobbies */ } }
+  }
+
+  inviteText(code) {
+    const url = `${location.origin}${location.pathname}`;
+    return `Join my 12 Nations Rivals match. Invitation code: ${code}. Play at ${url}`;
+  }
+
+  async copyCode(el) {
+    const code = this.state.lobby?.code;
+    try {
+      await navigator.clipboard.writeText(code);
+      this.say('Code copied.', 'ok');
+    } catch {
+      this.say(`Copy this code: ${code}`, 'ok');
+    }
+    if (el) el.blur();
+  }
+
+  lobby() {
+    const s = this.state;
+    const L = s.lobby;
+    if (!L) return this.rivals();
+    const joined = L.players.length;
+    const me = L.players.find((p) => p.you) || {};
+    const taken = new Map(L.players.filter((p) => p.nationId && !p.you).map((p) => [p.nationId, p.nickname]));
+    const text = this.inviteText(L.code);
+    const players = L.players.map((p) => {
+      const n = p.nationId ? NATION_BY_ID[p.nationId] : null;
+      const status = p.host ? 'Host' : p.approvedStart ? `${icon('check')} Approves early start` : 'Waiting';
+      return `<li class="${p.you ? 'you' : ''}">
+        ${n ? `<img class="flag" alt="" src="${drawFlag(n, 72).url}">` : '<span class="flag empty"></span>'}
+        <div><b>${esc(p.nickname)}${p.you ? ' (you)' : ''}</b><small>${n ? esc(n.name) : 'No nation yet'}</small></div>
+        <span class="state ${p.approvedStart ? 'ok' : ''}">${status}</span>
+      </li>`;
+    }).join('');
+    const open = Array.from({ length: Math.max(0, L.expectedPlayers - joined) }, () => '<li class="open"><span class="flag empty"></span><div><small>Open seat</small></div></li>').join('');
+
+    let actions = '';
+    if (L.status === 'started') {
+      actions = `<p class="msg ok">The battle has started: ${joined} nations, ${L.powerMode === 'real' ? 'Real' : 'Equal'} Mode. ${L.isHost ? 'You are the host: the battle runs in your browser, so keep the tab open.' : 'The host runs the battle; you join it live.'}</p>
+        <div class="row"><button class="btn primary big" data-go="enter-battle">Enter battle ${icon('play')}</button><button class="btn" data-go="back">Back to Rivals</button></div>`;
+    } else if (L.status === 'closed') {
+      actions = `<p class="msg">The host closed this lobby.</p><div class="row"><button class="btn" data-go="back">Back to Rivals</button></div>`;
+    } else if (L.isHost) {
+      const early = joined < L.expectedPlayers;
+      const hint = joined < 2 ? 'Waiting for at least one more player.'
+        : !early ? 'Everyone is here.'
+        : canStartLobby(L) ? 'Everyone who joined approves an early start.'
+        : 'Fewer players than declared, so every player who joined must approve an early start.';
+      actions = `<div class="row"><button class="btn primary big" data-go="start-lobby" ${L.canStart ? '' : 'disabled'}>Start match ${icon('play')}</button></div>
+        <p class="note">${hint} Players without a nation get a random one at the start.</p>`;
+    } else {
+      actions = `<div class="row">${me.approvedStart
+        ? `<button class="btn" data-go="approve" data-v="0">${icon('check')} Early start approved (tap to withdraw)</button>`
+        : '<button class="btn primary" data-go="approve" data-v="1">Approve early start</button>'}</div>
+        <p class="note">If fewer players join than the host declared, the host can start only when everyone approves.</p>`;
+    }
+
+    const picker = L.status === 'open' ? `<h3 class="pick-title">Your nation</h3>
+      <div class="nations small">${NATIONS.map((n) => {
+        const by = taken.get(n.id);
+        return `<button class="nation ${me.nationId === n.id ? 'on' : ''}" data-go="lobby-nation" data-v="${n.id}" style="--team:${n.color}" ${by ? `disabled title="Taken by ${esc(by)}"` : ''}>
+          <img class="flag" alt="" src="${drawFlag(n, 120).url}"><b>${esc(n.name)}</b>${by ? `<small>${esc(by)}</small>` : ''}
+        </button>`;
+      }).join('')}</div>` : '';
+
+    return `<div class="crumbs"><button class="ibtn" data-go="back" aria-label="Leave lobby">${icon('back')}</button><span class="on">Rivals lobby</span></div>
+    <h2>Lobby ${esc(L.code)} <small>${L.powerMode === 'real' ? 'Real Mode' : 'Equal Mode'} · ${joined} of ${L.expectedPlayers} players joined</small></h2>
+    <div class="lobby">
+      <div class="invite">
+        <small>Invitation code</small>
+        <b class="bigcode">${esc(L.code)}</b>
+        <div class="row">
+          <button class="btn" data-go="copy-code">${icon('copy')} Copy</button>
+          <a class="btn" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">${icon('chat')} WhatsApp</a>
+          <a class="btn" href="mailto:?subject=${encodeURIComponent('Join my 12 Nations match')}&body=${encodeURIComponent(text)}">${icon('mail')} Email</a>
+        </div>
+        <p class="note">Friends sign in, choose Rivals and enter this code.</p>
+      </div>
+      <div>
+        <ul class="seats">${players}${open}</ul>
+        ${actions}
+        <p class="screen-msg msg" role="status"></p>
+      </div>
+    </div>
+    ${picker}`;
+  }
+
+  loading() {
+    const s = this.state;
+    if (s.rivalsPlayers) {
+      return `<div class="versus many">${s.rivalsPlayers.map((p) => {
+        const n = NATION_BY_ID[p.nationId];
+        return `<div><img class="flag xl" alt="" src="${drawFlag(n, 160).url}"><b>${esc(n.name)}</b><small>${esc(p.nickname)}${p.you ? ' (you)' : ''}</small></div>`;
+      }).join('')}</div>
+      <p class="center note">Connecting the battle…</p>`;
+    }
+    const a = NATION_BY_ID[s.nationId], b = NATION_BY_ID[s.opponentId];
+    return `<div class="versus">
+      <div><img class="flag xl" alt="" src="${drawFlag(a, 240).url}"><b>${esc(a.name)}</b><small>You</small></div>
+      <span class="vs">vs</span>
+      <div><img class="flag xl" alt="" src="${drawFlag(b, 240).url}"><b>${esc(b.name)}</b><small>Computer</small></div>
+    </div>
+    ${s.tutorial ? '<p class="center note">Tutorial: the computer holds back while you learn.</p>' : ''}
+    <p class="center note">Generating the theatre of war…</p>`;
+  }
+}

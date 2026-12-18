@@ -1,0 +1,479 @@
+// Turns taps and clicks into selections and orders. Works the same with a
+// finger or a mouse: tap a unit to select it, tap the ground to move there,
+// tap an enemy to attack it. The order buttons switch the next tap to
+// Attack (attack-move: fight anything on the way) or Patrol. Right-click also
+// gives orders on desktop.
+
+import * as THREE from 'three';
+import { getBuildingModel } from './models.js';
+import { BUILDINGS } from '../data/buildings.js';
+import { MOVE_ORDERS } from './match.js';
+
+const ghostOk = new THREE.MeshBasicMaterial({ color: '#69db7c', transparent: true, opacity: 0.45, depthWrite: false });
+const ghostBad = new THREE.MeshBasicMaterial({ color: '#ff6b6b', transparent: true, opacity: 0.45, depthWrite: false });
+const PIN_COLOURS = { move: '#4dabf7', amove: '#ff6b6b', attack: '#ff6b6b', patrol: '#51cf66', unload: '#ffd43b', airdrop: '#ffd43b', board: '#ffd43b' };
+const ringCache = new Map();
+function ringGeo(r, w = 1.4) {
+  const key = `${Math.round(r)}:${w}`;
+  if (!ringCache.has(key)) ringCache.set(key, new THREE.RingGeometry(Math.max(0.1, r - w), r, Math.min(128, 24 + Math.round(r))).rotateX(-Math.PI / 2));
+  return ringCache.get(key);
+}
+const pinMats = {};
+function pinMat(c) { return (pinMats[c] ||= new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide })); }
+const pinHead = new THREE.ConeGeometry(1.3, 3.2, 10).rotateX(Math.PI);
+const pinBall = new THREE.SphereGeometry(1.1, 12, 8);
+
+export class Controller extends EventTarget {
+  constructor({ match, rig, camera, dom, planner }) {
+    super();
+    this.m = match;
+    this.rig = rig;
+    this.camera = camera;
+    this.dom = dom;
+    this.planner = planner;
+    this.selection = new Set();
+    this.mode = null;
+    this.multi = false;
+    this.ray = new THREE.Raycaster();
+    this.pointers = new Map();
+    this.lastTap = { t: 0, id: null };
+    this.marks = new THREE.Group();
+    this.rings = new THREE.Group();
+    this.pings = [];
+    match.root.add(this.marks, this.rings);
+    this.lines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color: '#ffffff', dashSize: 2.5, gapSize: 2, transparent: true, opacity: 0.55, depthWrite: false }));
+    this.lines.frustumCulled = false;
+    match.root.add(this.lines);
+    this._on = {
+      down: (e) => this._down(e),
+      up: (e) => this._up(e),
+      move: (e) => this._move(e),
+      ctx: (e) => { e.preventDefault(); },
+      key: (e) => this._key(e),
+    };
+    dom.addEventListener('pointerdown', this._on.down);
+    window.addEventListener('pointerup', this._on.up);
+    dom.addEventListener('pointermove', this._on.move);
+    dom.addEventListener('contextmenu', this._on.ctx);
+    window.addEventListener('keydown', this._on.key);
+  }
+
+  dispose() {
+    this.dom.removeEventListener('pointerdown', this._on.down);
+    window.removeEventListener('pointerup', this._on.up);
+    this.dom.removeEventListener('pointermove', this._on.move);
+    this.dom.removeEventListener('contextmenu', this._on.ctx);
+    window.removeEventListener('keydown', this._on.key);
+    this.cancelMode();
+    this.m.root.remove(this.marks, this.rings, this.lines);
+  }
+
+  _down(e) {
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now(), button: e.button, moved: false });
+    if (this.pointers.size > 1) for (const p of this.pointers.values()) p.moved = true;
+  }
+
+  _move(e) {
+    const p = this.pointers.get(e.pointerId);
+    if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 9) p.moved = true;
+    if (this.mode && e.pointerType === 'mouse') {
+      const g = this.pickGround(this.ndc(e));
+      if (g) this._hover(g);
+    }
+  }
+
+  _up(e) {
+    const p = this.pointers.get(e.pointerId);
+    this.pointers.delete(e.pointerId);
+    if (!p || p.moved || performance.now() - p.t > 500) return;
+    if (e.target !== this.dom) return;
+    this.tap(this.ndc(e), { right: p.button === 2, shift: e.shiftKey });
+  }
+
+  _key(e) {
+    if (e.target.closest?.('input,textarea')) return;
+    const k = e.key.toLowerCase();
+    if (k === 'escape') {
+      if (this.mode) this.cancelMode();
+      else if (this.rig.follow) this.rig.stopFollow();
+      else this.clearSelection();
+    }
+    if (!this.ownUnits().length) return;
+    if (k === 'delete' || (k === 'x' && !e.ctrlKey)) this.m.stop(this.ownUnits().map((u) => u.id));
+    if (k === 'a' && e.shiftKey) this.beginOrder('attack');
+    if (k === 'p' && e.shiftKey) this.beginOrder('patrol');
+  }
+
+  ndc(e) {
+    const r = this.dom.getBoundingClientRect();
+    return new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  }
+
+  pickEntity(ndc) {
+    this.ray.setFromCamera(ndc, this.camera);
+    const hits = this.ray.intersectObjects(this.m.pickables, false);
+    for (const h of hits) {
+      const e = this.m.get(h.object.userData.entityId);
+      if (e && e.obj.visible) return e;
+    }
+    return null;
+  }
+
+  pickGround(ndc) {
+    this.ray.setFromCamera(ndc, this.camera);
+    const hits = this.ray.intersectObjects([this.m.world.terrainMesh, this.m.world.waterMesh], false);
+    if (!hits.length) return null;
+    const p = hits[0].point;
+    return { x: p.x, z: p.z };
+  }
+
+  // ------------------------------------------------------------ taps
+  tap(ndc, { right = false, shift = false } = {}) {
+    if (this.mode) {
+      const ent = this.mode.type !== 'place' ? this.pickEntity(ndc) : null;
+      const g = ent ? { x: ent.x, z: ent.z } : this.pickGround(ndc);
+      if (g) this.confirmMode(g, ent);
+      return;
+    }
+    const ent = this.pickEntity(ndc);
+    const own = this.ownSelected();
+    const L = this.m.local.index;
+    if (ent) {
+      if (ent.owner === L) {
+        const units = own.filter((u) => u.kind === 'unit');
+        const builders = own.filter((u) => u.def.builder);
+        if (!right && builders.length && builders.length === own.length && ent.kind === 'building' && (!ent.constructed || ent.hp < ent.maxHp)) {
+          for (const b of builders) this.m.orderRepair(b.id, ent.id, shift);
+          this.emit('toast', { text: ent.constructed ? 'Repairing' : 'Resuming construction', kind: 'info' });
+          this.emit('order', { type: 'repair', point: ent });
+          return;
+        }
+        // ground units tapping their own transport ship climb aboard
+        const walkers = units.filter((u) => u.domain === 'ground');
+        if (ent.cargo && walkers.length && walkers.length === units.length && !this.selection.has(ent.id)) {
+          const r = this.m.boardTransport(walkers.map((u) => u.id), ent.id);
+          if (r && r.ok === false) this.emit('toast', { text: r.reason, kind: 'warn' });
+          else { this.emit('toast', { text: `Boarding the ${ent.def.name.toLowerCase()}`, kind: 'info' }); this.ping(ent.x, ent.z, 'board'); this.emit('order', { type: 'board' }); }
+          return;
+        }
+        if (right && units.length) { this.command({ x: ent.x, z: ent.z }); return; }
+        const now = performance.now();
+        if (now - this.lastTap.t < 380 && this.lastTap.id === ent.id && ent.kind === 'unit') {
+          this.selectAllOfType(ent.defId);
+        } else {
+          this.select([ent.id], this.multi || shift);
+        }
+        this.lastTap = { t: now, id: ent.id };
+        return;
+      }
+      if (own.some((u) => u.kind === 'unit')) { this.command({ x: ent.x, z: ent.z }, ent); return; }
+      this.select([ent.id]);
+      return;
+    }
+    const g = this.pickGround(ndc);
+    if (!g) return;
+    if (own.some((u) => u.kind === 'unit')) this.command(g);
+    else if (own.length === 1 && own[0].kind === 'building' && own[0].def.produces) {
+      this.m.setRally(own[0].id, g.x, g.z);
+      this.ping(g.x, g.z, 'move');
+      this.emit('toast', { text: 'Rally point set', kind: 'info' });
+    } else this.clearSelection();
+  }
+
+  // kind: 'move' | 'attack' (attack-move / attack a target) | 'patrol'
+  command(point, target = null, kind = null) {
+    const units = this.ownUnits();
+    if (!units.length) return;
+    const ids = units.map((u) => u.id);
+    kind ||= target ? 'attack' : 'move';
+    if (this.planner.active) {
+      let step;
+      if (target) step = { unitIds: ids, type: 'attack', targetId: target.id, x: target.x, z: target.z, label: `Attack ${target.def.name}` };
+      else if (kind === 'attack') step = { unitIds: ids, type: 'amove', x: point.x, z: point.z, label: 'Attack this area' };
+      else if (kind === 'patrol') step = { unitIds: ids, type: 'patrol', x: point.x, z: point.z, label: 'Patrol' };
+      else step = { unitIds: ids, type: 'move', x: point.x, z: point.z, label: 'Move' };
+      step.units = summarize(units);
+      this.planner.add(step);
+      this.emit('toast', { text: `Step added to plan: ${step.label}`, kind: 'info' });
+      return;
+    }
+    let r;
+    if (target) r = this.m.orderAttack(ids, target.id);
+    else if (kind === 'attack') r = this.m.orderAttackMove(ids, point.x, point.z);
+    else if (kind === 'patrol') r = this.m.orderPatrol(ids, point.x, point.z);
+    else r = this.m.orderMove(ids, point.x, point.z);
+    if (r && r.ok === false && r.reason) this.emit('toast', { text: r.reason, kind: 'warn' });
+    this.ping(point.x, point.z, target ? 'attack' : kind === 'attack' ? 'amove' : kind);
+    this.emit('order', { type: target ? 'attack' : kind, point });
+  }
+
+  // ------------------------------------------------------------ selection
+  select(ids, add = false) {
+    if (!add) this.selection.clear();
+    for (const id of ids) {
+      if (add && this.selection.has(id) && ids.length === 1) this.selection.delete(id);
+      else this.selection.add(id);
+    }
+    // never mix own and enemy
+    const L = this.m.local.index;
+    const ents = this.selected();
+    if (ents.some((e) => e.owner === L) && ents.some((e) => e.owner !== L)) {
+      for (const e of ents) if (e.owner !== L) this.selection.delete(e.id);
+    }
+    this.emit('selection');
+  }
+
+  // Every unit of this kind we own, anywhere on the map.
+  selectAllOfType(defId) {
+    const L = this.m.local.index;
+    const ids = [...this.m.entities.values()].filter((u) => u.owner === L && u.defId === defId && !u.carrier).map((u) => u.id);
+    this.lastSelectAll = defId;
+    this.select(ids);
+    return ids.length;
+  }
+
+  clearSelection() {
+    if (!this.selection.size) return;
+    this.selection.clear();
+    this.emit('selection');
+  }
+
+  selected() { return [...this.selection].map((id) => this.m.get(id)).filter((e) => e && !e.dead && !e.carrier); }
+  ownSelected() { return this.selected().filter((e) => e.owner === this.m.local.index); }
+  ownUnits() { return this.ownSelected().filter((e) => e.kind === 'unit' && !e.drop); }
+
+  selectArmy(filter = (u) => u.weapons.length) {
+    const L = this.m.local.index;
+    this.select([...this.m.entities.values()].filter((u) => u.owner === L && u.kind === 'unit' && !u.carrier && filter(u)).map((u) => u.id));
+  }
+
+  // ------------------------------------------------------------ modes
+  beginOrder(kind) {
+    if (!this.ownUnits().length) return;
+    this.cancelMode();
+    this.mode = { type: 'order', order: kind };
+    this.emit('mode');
+  }
+
+  beginPlacement(defId, builderId) {
+    this.cancelMode();
+    const ghost = getBuildingModel(defId, { team: '#ffffff', biome: 'temperate' });
+    ghost.traverse((o) => { if (o.isMesh) o.material = ghostOk; });
+    ghost.visible = false;
+    const def = BUILDINGS[defId];
+    const extra = new THREE.Group();
+    if (def.radar) extra.add(this._ring(def.radar, '#3bc9db', 1.6));
+    if (def.weapon) extra.add(this._ring(def.weapon.range, '#ff8787', 1.2));
+    if (def.vision) extra.add(this._ring(def.vision, '#ffffff', 0.6, 0.35));
+    ghost.add(extra);
+    this.m.root.add(ghost);
+    this.mode = { type: 'place', defId, builderId, ghost };
+    this.emit('mode');
+  }
+
+  beginAbility(entityId, abilityId) {
+    this.cancelMode();
+    const e = this.m.get(entityId);
+    const ab = this.m.abilityFor(e, abilityId);
+    if (!ab) return;
+    if (!ab.targeted) {
+      if (this.planner.active && !ab.toggle && !ab.upgrade) {
+        this.planner.add({ unitIds: [entityId], type: 'ability', abilityId, x: e.x, z: e.z, label: ab.name, units: summarize([e]) });
+        return;
+      }
+      const r = this.m.useAbility(entityId, abilityId);
+      if (r && r.ok === false) this.emit('toast', { text: r.reason, kind: 'warn' });
+      this.emit('selection');
+      return;
+    }
+    const ring = new THREE.Mesh(ringGeo(ab.range, Math.max(1.5, ab.range / 120)), new THREE.MeshBasicMaterial({ color: abilityId === 'nuclear' ? '#ffd43b' : '#ff8787', transparent: true, opacity: 0.7, depthWrite: false, side: THREE.DoubleSide }));
+    ring.position.set(e.x, 1, e.z);
+    const r = ab.splash ? ab.splash + (ab.spread || 0) : 8;
+    const cross = new THREE.Mesh(ringGeo(r, Math.max(1, r * 0.1)), new THREE.MeshBasicMaterial({ color: '#ffe066', transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }));
+    cross.visible = false;
+    this.m.root.add(ring, cross);
+    this.mode = { type: 'ability', entityId, abilityId, ring, cross, ab };
+    this.emit('mode');
+  }
+
+  _hover(g) {
+    const md = this.mode;
+    if (md.type === 'place') {
+      const ok = this.m.canPlace(this.m.local.index, md.defId, g.x, g.z).ok;
+      md.ghost.visible = true;
+      md.ghost.position.set(g.x, this.m.world.height(g.x, g.z), g.z);
+      md.ghost.traverse((o) => { if (o.isMesh && o.parent !== md.ghost.children[md.ghost.children.length - 1]) o.material = ok ? ghostOk : ghostBad; });
+    } else if (md.type === 'ability') {
+      md.cross.visible = true;
+      md.cross.position.set(g.x, Math.max(0, this.m.world.height(g.x, g.z)) + 1, g.z);
+    }
+  }
+
+  // Called with a world point from a 3D tap or the Target Map.
+  confirmMode(g, ent = null) {
+    const md = this.mode;
+    if (!md) return;
+    if (md.type === 'order') {
+      const target = ent && ent.owner !== this.m.local.index && md.order === 'attack' ? ent : null;
+      this.cancelMode();
+      this.command(g, target, md.order);
+      return;
+    }
+    if (md.type === 'place') {
+      const r = this.m.orderBuild(md.builderId, md.defId, g.x, g.z);
+      if (!r.ok) { this._hover(g); this.emit('toast', { text: r.reason, kind: 'warn' }); return; }
+      this.emit('toast', { text: r.queued ? `${BUILDINGS[md.defId].name} added to the builder's jobs` : `Building ${BUILDINGS[md.defId].name}`, kind: 'info' });
+      this.emit('built', { defId: md.defId });
+      this.cancelMode();
+      return;
+    }
+    if (md.type === 'ability') {
+      const e = this.m.get(md.entityId);
+      if (!e) { this.cancelMode(); return; }
+      if (Math.hypot(g.x - e.x, g.z - e.z) > md.ab.range) { this._hover(g); this.emit('toast', { text: 'Out of range', kind: 'warn' }); return; }
+      if (this.planner.active) {
+        this.planner.add({ unitIds: [e.id], type: 'ability', abilityId: md.abilityId, x: g.x, z: g.z, label: md.ab.name, units: summarize([e]) });
+        this.emit('toast', { text: `Step added to plan: ${md.ab.name}`, kind: 'info' });
+        this.cancelMode();
+        return;
+      }
+      const r = this.m.useAbility(md.entityId, md.abilityId, g);
+      if (r && r.ok === false) { this.emit('toast', { text: r.reason, kind: 'warn' }); return; }
+      this.ping(g.x, g.z, md.ab.land ? 'unload' : 'attack');
+      this.cancelMode();
+      if (r?.projectile) this.emit('launched', r.projectile);
+      else if (r?.pending) this.emit('launch-pending', { sourceId: md.entityId });
+      this.emit('ability', { id: md.abilityId });
+      this.emit('selection');
+    }
+  }
+
+  cancelMode() {
+    const md = this.mode;
+    if (!md) return;
+    if (md.ghost) this.m.root.remove(md.ghost);
+    if (md.ring) this.m.root.remove(md.ring, md.cross);
+    this.mode = null;
+    this.emit('mode');
+  }
+
+  // ------------------------------------------------------------ markers
+  _ring(r, color, w = 1.4, opacity = 0.75) {
+    const m = new THREE.Mesh(ringGeo(r, w), new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide }));
+    m.position.y = 1.2;
+    return m;
+  }
+
+  // A short expanding ring where an order was given.
+  ping(x, z, type = 'move') {
+    const m = new THREE.Mesh(ringGeo(4, 1), new THREE.MeshBasicMaterial({ color: PIN_COLOURS[type] || '#fff', transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide }));
+    m.position.set(x, Math.max(0, this.m.world.height(x, z)) + 0.8, z);
+    this.marks.add(m);
+    this.pings.push({ m, t: 0 });
+  }
+
+  _updateMarkers(dt) {
+    for (let i = this.pings.length - 1; i >= 0; i--) {
+      const p = this.pings[i];
+      p.t += dt;
+      const k = p.t / 0.7;
+      if (k >= 1) { this.marks.remove(p.m); p.m.material.dispose(); this.pings.splice(i, 1); continue; }
+      p.m.scale.setScalar(0.6 + k * 1.4);
+      p.m.material.opacity = 0.95 * (1 - k);
+    }
+    // destination pins for the selected units
+    const own = this.ownUnits();
+    const pins = new Map();
+    const segs = [];
+    for (const u of own) {
+      const o = u.order;
+      if (!o || !MOVE_ORDERS.has(o.type)) continue;
+      let x = o.x, z = o.z;
+      if (o.type === 'attack') { const t = this.m.get(o.targetId); if (t && t.obj.visible) { x = t.x; z = t.z; } else { x = o.lx; z = o.lz; } }
+      if (x == null) continue;
+      const key = `${Math.round(x / 5)},${Math.round(z / 5)}`;
+      if (!pins.has(key)) pins.set(key, { x, z, type: o.type });
+      if (own.length <= 16) segs.push(u.x, (u.domain === 'air' ? u.y : Math.max(0, this.m.world.height(u.x, u.z))) + 1, u.z, x, Math.max(0, this.m.world.height(x, z)) + 1, z);
+      if (o.type === 'patrol' && own.length <= 16) {
+        const k2 = `p${Math.round(o.ax / 5)},${Math.round(o.az / 5)}`;
+        if (!pins.has(k2)) pins.set(k2, { x: o.ax, z: o.az, type: 'patrol' });
+      }
+    }
+    const kids = this.rings.children.filter((c) => c.userData.pin);
+    let n = 0;
+    const bob = Math.sin(performance.now() / 220) * 0.6;
+    for (const p of pins.values()) {
+      if (n > 24) break;
+      let pin = kids[n];
+      if (!pin) {
+        pin = new THREE.Group();
+        pin.userData.pin = true;
+        pin.add(new THREE.Mesh(pinHead, pinMat('#fff')), new THREE.Mesh(pinBall, pinMat('#fff')), new THREE.Mesh(ringGeo(3.2, 0.7), pinMat('#fff')));
+        pin.children[0].position.y = 3.6;
+        pin.children[1].position.y = 5.8;
+        pin.children[2].position.y = 0.6;
+        this.rings.add(pin);
+      }
+      const c = PIN_COLOURS[p.type] || '#fff';
+      for (const ch of pin.children) ch.material = pinMat(c);
+      pin.visible = true;
+      pin.position.set(p.x, Math.max(0, this.m.world.height(p.x, p.z)), p.z);
+      pin.children[0].position.y = 3.6 + bob;
+      pin.children[1].position.y = 5.8 + bob;
+      n++;
+    }
+    for (let i = n; i < kids.length; i++) kids[i].visible = false;
+    const geo = this.lines.geometry;
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(segs, 3));
+    this.lines.computeLineDistances();
+    this.lines.visible = segs.length > 0;
+  }
+
+  // Sensor and weapon ranges around the selected unit or building.
+  _updateRanges() {
+    const sel = this.selected();
+    const want = [];
+    if (sel.length && sel.length <= 4) {
+      for (const e of sel) {
+        if (e.radar) want.push({ e, r: e.radar, c: '#3bc9db', w: 1.6, o: 0.75 });
+        const wr = this.m.maxRange(e);
+        if (wr) want.push({ e, r: wr, c: e.owner === this.m.local.index ? '#ff922b' : '#ff6b6b', w: 1.1, o: 0.7 });
+        if (e.def.heal) want.push({ e, r: e.def.heal.radius, c: '#69db7c', w: 0.8, o: 0.7 });
+      }
+    }
+    const rings = this.rings.children.filter((c) => c.userData.range);
+    want.forEach((w, i) => {
+      let m = rings[i];
+      if (!m) { m = this._ring(10, '#fff'); m.userData.range = true; this.rings.add(m); }
+      if (m.userData.r !== w.r || m.userData.w !== w.w) { m.geometry = ringGeo(w.r, w.w); m.userData.r = w.r; m.userData.w = w.w; }
+      m.material.color.set(w.c);
+      m.material.opacity = w.o;
+      m.visible = true;
+      m.position.set(w.e.x, Math.max(0, w.e.kind === 'building' ? w.e.y : this.m.world.height(w.e.x, w.e.z)) + 1.2, w.e.z);
+    });
+    for (let i = want.length; i < rings.length; i++) rings[i].visible = false;
+  }
+
+  update(dt = 0.016) {
+    let changed = false;
+    for (const id of this.selection) { const e = this.m.get(id); if (!e || e.carrier) { this.selection.delete(id); changed = true; } }
+    for (const e of this.m.entities.values()) e.ring.visible = this.selection.has(e.id) && e.obj.visible;
+    if (this.mode?.type === 'ability') {
+      const e = this.m.get(this.mode.entityId);
+      if (!e) this.cancelMode();
+      else this.mode.ring.position.set(e.x, 1, e.z);
+    }
+    if (this.mode?.type === 'order' && !this.ownUnits().length) this.cancelMode();
+    this._updateMarkers(dt);
+    this._updateRanges();
+    if (changed) this.emit('selection');
+  }
+
+  emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
+}
+
+export function summarize(units) {
+  const c = {};
+  for (const u of units) c[u.def.name] = (c[u.def.name] || 0) + 1;
+  return Object.entries(c).map(([n, k]) => (k > 1 ? `${k}× ${n}` : n)).join(', ');
+}

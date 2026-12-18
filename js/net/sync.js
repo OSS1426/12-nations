@@ -1,0 +1,377 @@
+// Rivals synchronisation. The host runs the one true simulation and sends
+// each player a snapshot several times a second; players send their orders
+// to the host, which checks them and carries them out. Clients draw the
+// host's world, smoothing positions between snapshots.
+
+import * as THREE from 'three';
+import { UNITS } from '../data/units.js';
+import { BUILDINGS, RESEARCH, researchCost } from '../data/buildings.js';
+
+// Commands a player may send, and which arguments must be their own units.
+const COMMANDS = {
+  orderMove: { ids: 0 }, orderAttackMove: { ids: 0 }, orderPatrol: { ids: 0 }, orderAttack: { ids: 0 }, stop: { ids: 0 },
+  boardTransport: { ids: 0, own: [1] },
+  orderBuild: { own: [0] }, orderRepair: { own: [0, 1] }, cancelBuilding: { own: [0] },
+  queueUnit: { own: [0] }, cancelQueued: { own: [0] }, queueResearch: { own: [0] }, setRally: { own: [0] },
+  useAbility: { own: [0] }, trade: { seat: 0 }, surrender: { seat: 0 },
+};
+const LAUNCHES = new Set(['ballistic', 'nuclear', 'mirv', 'slbm', 'cruise', 'torpedo']);
+const r1 = (v) => Math.round(v * 10) / 10;
+const r2 = (v) => Math.round(v * 100) / 100;
+
+// ================================================================== host
+export class HostSync {
+  constructor(match, link) {
+    this.m = match;
+    this.link = link;
+    this.seats = match.players.filter((p) => !p.local && !p.ai).map((p) => p.index);
+    this.timers = new Map(this.seats.map((s) => [s, 0]));
+    this.fx = [];
+    this.fxSeq = 0;
+    this.fxSent = new Map(this.seats.map((s) => [s, 0]));
+    this.frame = 0;
+    this.away = new Set();
+    match.outbox = (seat, note) => this.link.send(seat, 'note', note);
+    match.effects.record = (name, args) => {
+      this.fx.push([++this.fxSeq, name, args.map((v) => (typeof v === 'number' ? r1(v) : v))]);
+      if (this.fx.length > 500) this.fx.splice(0, this.fx.length - 500);
+    };
+    link.addEventListener('message', (e) => this._message(e.detail));
+    link.addEventListener('hello', (e) => { this.timers.set(e.detail.from, 0); this.fxSent.set(e.detail.from, this.fxSeq); });
+  }
+
+  _message({ from, kind, data }) {
+    if (kind === 'cmd') this.exec(from, data);
+  }
+
+  exec(seat, msg) {
+    const m = this.m;
+    if (!Array.isArray(msg)) return;
+    const [name, args] = msg;
+    const spec = COMMANDS[name];
+    if (!spec || !Array.isArray(args) || !m.players[seat]) return;
+    if (!m.players[seat].alive || m.over) return;
+    if (spec.ids != null) args[spec.ids] = (Array.isArray(args[spec.ids]) ? args[spec.ids] : []).filter((id) => m.get(id)?.owner === seat).slice(0, 400);
+    for (const i of spec.own || []) if (m.get(args[i])?.owner !== seat) return;
+    if (spec.seat != null) args[spec.seat] = seat;
+    let r;
+    try { r = m[name](...args); } catch (err) { console.warn('Rivals command failed', name, err); return; }
+    if (r && r.ok === false && r.reason) this.link.send(seat, 'note', { text: r.reason, kind: 'warn' });
+  }
+
+  // Shared part of every snapshot, built once per frame.
+  _entities() {
+    if (this._entFrame === this.frame) return this._ent;
+    const out = [];
+    for (const e of this.m.entities.values()) {
+      const bits = (e.constructed ? 1 : 0) | (e.landed ? 2 : 0) | (e.dived ? 4 : 0) | (e.drop ? 8 : 0) | (e.moving ? 16 : 0)
+        | (e.carrier ? 32 : 0) | (e.working ? 64 : 0) | (e.kamikaze ? 128 : 0);
+      out.push([e.id, e.defId, e.owner, r1(e.x), r1(e.z), r1(e.y), r2(e.heading), Math.round(e.hp), bits, e.targetId || 0, e.kind === 'building' && !e.constructed ? r2(e.progress) : 0]);
+    }
+    const pr = [];
+    for (const p of this.m.projectiles) {
+      if (!p.alive) continue;
+      pr.push([p.id, p.kind, p.owner, r1(p.pos.x), r1(p.pos.y), r1(p.pos.z), r1(p.to.x), r1(p.to.y), r1(p.to.z), p.targetId || 0, p.targetProjId || 0,
+        Math.round(p.t * 1000) / 1000, r2(p.T), r1(p.from.x), r1(p.from.y), r1(p.from.z), (p.nuclear ? 1 : 0) | (p.heavy ? 2 : 0), r1(p.vy), p.sourceId || 0]);
+    }
+    this._ent = { e: out, pr };
+    this._entFrame = this.frame;
+    return this._ent;
+  }
+
+  _mine(seat) {
+    const out = {};
+    for (const e of this.m.entities.values()) {
+      if (e.owner !== seat) continue;
+      const d = {};
+      if (e.queue?.length) d.q = e.queue.map((q) => [q.defId || `r:${q.research}`, r1(q.t), q.total]);
+      if (e.abilities.length) d.a = e.abilities.map((a) => [a.id, r1(a.cd), a.locked ? 1 : 0]);
+      if (e.maxFuel) { d.f = Math.round(e.fuel); d.fl = e.flares; }
+      if (e.cargo) d.c = e.cargo;
+      if (e.jobs?.length) d.j = e.jobs;
+      const o = e.order;
+      if (o) d.o = [o.type, o.x != null ? r1(o.x) : null, o.z != null ? r1(o.z) : null, o.targetId || o.buildingId || 0, o.ax != null ? r1(o.ax) : null, o.az != null ? r1(o.az) : null, o.lx != null ? r1(o.lx) : null, o.lz != null ? r1(o.lz) : null];
+      if (e.rally) d.r = [r1(e.rally.x), r1(e.rally.z)];
+      if (Object.keys(d).length) out[e.id] = d;
+    }
+    return out;
+  }
+
+  _player(p) {
+    const round = (o, f) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, f(v)]));
+    return {
+      s: round(p.stocks, r1), r: round(p.rates, r2), pw: p.power, sh: [...p.shortages], st: r1(p.stability), po: r1(p.population),
+      ix: round(p.indices, r1), it: round(p.indexTarget, r1), md: round(p.mods, (v) => Math.round(v * 1000) / 1000), up: p.upgrades,
+      sa: p.stats, mi: p.military || 0, lo: p.low, al: p.alive, fa: p.fallen || null, kn: [...p.known.keys()],
+    };
+  }
+
+  snapshot(seat) {
+    const m = this.m;
+    const { e, pr } = this._entities();
+    const since = this.fxSent.get(seat) || 0;
+    const fx = this.fx.filter((f) => f[0] > since).slice(-160).map((f) => [f[1], f[2]]);
+    this.fxSent.set(seat, this.fxSeq);
+    return {
+      t: r2(m.time), e, pr, mine: this._mine(seat), me: this._player(m.players[seat]),
+      al: m.players.map((p) => (p.alive ? 1 : 0)), fx,
+      ov: m.over ? (m.winner ? m.winner.index : -1) : null,
+      st: m.over ? m.players.map((p) => p.stats) : null,
+    };
+  }
+
+  update(dt) {
+    this.frame++;
+    for (const seat of this.seats) {
+      const t = (this.timers.get(seat) || 0) - dt;
+      if (t > 0) { this.timers.set(seat, t); continue; }
+      const direct = this.link.isDirect(seat);
+      this.timers.set(seat, direct ? 0.2 : 0.7);
+      this.link.send(seat, 'snap', this.snapshot(seat), true);
+    }
+    // tell the host when a player stops answering
+    const now = performance.now();
+    for (const seat of this.seats) {
+      const heard = this.link.lastHeard.get(seat) || now;
+      const p = this.m.players[seat];
+      if (now - heard > 45000 && !this.away.has(seat) && p.alive) {
+        this.away.add(seat);
+        this.m.dispatchEvent(new CustomEvent('notify', { detail: { text: `${p.name} lost connection`, kind: 'warn' } }));
+      } else if (now - heard < 10000 && this.away.has(seat)) {
+        this.away.delete(seat);
+        this.m.dispatchEvent(new CustomEvent('notify', { detail: { text: `${p.name} is back`, kind: 'good' } }));
+      }
+    }
+  }
+}
+
+// ================================================================== client
+export class ClientSync {
+  constructor(match, link) {
+    this.m = match;
+    this.link = link;
+    match.net = this;
+    this.gone = new Set();
+    this.lastSnap = performance.now();
+    this.started = performance.now();
+    this.interval = 0.25;
+    this.lostShown = false;
+    this.first = true;
+    // orders go to the host instead of the local simulation
+    for (const name of Object.keys(COMMANDS)) {
+      match[name] = (...args) => this.command(name, args);
+    }
+    match.addEventListener('projectile-end', (e) => this.gone.add(e.detail.id));
+    link.addEventListener('message', (e) => this._message(e.detail));
+  }
+
+  _message({ kind, data }) {
+    if (kind === 'snap') this.apply(data);
+    else if (kind === 'bye') {
+      if (!this.m.over) this.m.dispatchEvent(new CustomEvent('net-lost', { detail: { reason: 'The host left the battle.' } }));
+      this.lostShown = true;
+    } else if (kind === 'note') {
+      const entity = data.entityId ? this.m.get(data.entityId) : null;
+      this.m.dispatchEvent(new CustomEvent('notify', { detail: { text: data.text, kind: data.kind, entity } }));
+    }
+  }
+
+  command(name, args) {
+    const pre = this.precheck(name, args);
+    if (pre && pre.ok === false) return pre;
+    this.link.send(0, 'cmd', [name, args]);
+    if (name === 'setRally') { const b = this.m.get(args[0]); if (b) b.rally = { x: args[1], z: args[2] }; }
+    if (name === 'stop') for (const id of args[0]) { const e = this.m.get(id); if (e) e.order = null; }
+    return { ok: true, ...pre };
+  }
+
+  // Quick local checks so mistakes show at once; the host has the last word.
+  precheck(name, args) {
+    const m = this.m, p = m.local;
+    const afford = (cost) => (m.canAfford(p, cost) ? null : { ok: false, reason: `Not enough ${m.missing(p, cost)}` });
+    switch (name) {
+      case 'orderBuild': {
+        const [bid, defId, x, z] = args;
+        const c = m.canPlace(p.index, defId, x, z);
+        if (!c.ok) return c;
+        const b = m.get(bid);
+        return afford(BUILDINGS[defId].cost) || { ok: true, queued: !!(b && m._busy(b)) };
+      }
+      case 'queueUnit': {
+        const [id, defId] = args;
+        const b = m.get(id);
+        if (!b || !m.canProduce(b, defId)) return { ok: false, reason: 'This site cannot build that' };
+        if (b.kind === 'building' && !b.constructed) return { ok: false, reason: 'Still under construction' };
+        if (b.queue.length >= 5) return { ok: false, reason: 'Queue is full' };
+        return afford(m.unitCost(p.index, defId));
+      }
+      case 'queueResearch': {
+        const [id, rid] = args;
+        const b = m.get(id);
+        if (!b?.constructed) return { ok: false, reason: 'Still under construction' };
+        if (p.upgrades[rid] >= RESEARCH[rid].max) return { ok: false, reason: 'Fully researched' };
+        return afford(researchCost(rid, p.upgrades[rid]));
+      }
+      case 'useAbility': {
+        const [id, abId, pt] = args;
+        const e = m.get(id);
+        const ab = m.abilityFor(e, abId);
+        if (!ab || ab.locked) return { ok: false, reason: 'Not available' };
+        if (ab.cd > 0) return { ok: false, reason: `Ready in ${Math.ceil(ab.cd)}s` };
+        const a = afford(ab.cost);
+        if (a) return a;
+        if (ab.targeted && pt && Math.hypot(pt.x - e.x, pt.z - e.z) > ab.range) return { ok: false, reason: 'Out of range' };
+        if (abId === 'unload' && !e.cargo?.length) return { ok: false, reason: 'No troops on board' };
+        return { ok: true, pending: LAUNCHES.has(abId) };
+      }
+      case 'trade': return null;
+    }
+    return null;
+  }
+
+  // Smooth movement between snapshots.
+  update(dt) {
+    const m = this.m;
+    for (const e of m.entities.values()) {
+      const n = e.net;
+      if (!n || n.k >= 1) continue;
+      n.k = Math.min(1, n.k + dt / n.dur);
+      const k = n.k;
+      e.x = n.x0 + (n.x1 - n.x0) * k;
+      e.z = n.z0 + (n.z1 - n.z0) * k;
+      if (!e.drop) e.y = n.y0 + (n.y1 - n.y0) * k;
+      let dh = n.h1 - n.h0;
+      while (dh > Math.PI) dh -= Math.PI * 2;
+      while (dh < -Math.PI) dh += Math.PI * 2;
+      e.heading = n.h0 + dh * k;
+      if (e.domain === 'air') e.bank += (Math.max(-0.5, Math.min(0.5, -dh / n.dur * 0.35)) - e.bank) * Math.min(1, dt * 3);
+    }
+    if (!this.lostShown && performance.now() - this.lastSnap > 15000 && !m.over) {
+      this.lostShown = true;
+      m.dispatchEvent(new Event('net-lost'));
+    }
+  }
+
+  apply(s) {
+    const m = this.m;
+    const now = performance.now();
+    const gap = (now - this.lastSnap) / 1000;
+    this.interval = this.first ? 0.25 : Math.max(0.08, Math.min(1.4, this.interval * 0.7 + gap * 0.3));
+    this.lastSnap = now;
+    if (this.lostShown) { this.lostShown = false; m.dispatchEvent(new CustomEvent('notify', { detail: { text: 'Connection to the host restored', kind: 'good' } })); }
+    if (Math.abs(m.time - s.t) > 2) m.time = s.t; else m.time += (s.t - m.time) * 0.3;
+
+    const seen = new Set();
+    for (const a of s.e) {
+      const [id, defId, owner, x, z, y, h, hp, bits, tid, prog] = a;
+      seen.add(id);
+      let e = m.entities.get(id);
+      if (!e) {
+        if (UNITS[defId]) e = m.spawnUnit(owner, defId, x, z, { id, starting: true, heading: h });
+        else if (BUILDINGS[defId]) e = m.spawnBuilding(owner, defId, x, z, { id, constructed: !!(bits & 1) });
+        else continue;
+        if (defId === 'capitol') { m.players[owner].capitolId = id; m.players[owner].home = { x, z }; }
+        e.x = x; e.z = z; e.y = y; e.heading = h;
+        e.net = { x0: x, z0: z, y0: y, h0: h, x1: x, z1: z, y1: y, h1: h, k: 1, dur: this.interval };
+        if (!this.first && e.kind === 'unit' && owner === m.local.index && !(bits & 8)) m.dispatchEvent(new CustomEvent('produced', { detail: e }));
+      } else {
+        const n = e.net;
+        Object.assign(n, { x0: e.x, z0: e.z, y0: e.y, h0: e.heading, x1: x, z1: z, y1: y, h1: h, k: 0, dur: this.interval * 1.1 });
+        if (Math.hypot(x - e.x, z - e.z) > 60) { e.x = x; e.z = z; n.k = 1; }
+      }
+      e.hp = hp;
+      if (e.kind === 'building') {
+        const was = e.constructed;
+        e.constructed = !!(bits & 1);
+        e.progress = e.constructed ? 1 : prog;
+        if (!was && e.constructed) { e.model.scale.y = 1; m.dispatchEvent(new CustomEvent('constructed', { detail: e })); }
+      }
+      e.landed = !!(bits & 2);
+      const dived = !!(bits & 4);
+      if (dived !== !!e.dived) { e.dived = dived; e.stealth = dived ? 0.1 : (e.def.stealth ?? 1); }
+      if (bits & 8) { if (!e.drop) m._startDrop(e, y); e.drop.vy = -7; }
+      else if (e.drop) { e.drop = null; if (e.chute) { e.obj.remove(e.chute); e.chute = null; } }
+      e.moving = !!(bits & 16);
+      e.carrier = bits & 32 ? -1 : null;
+      e.working = !!(bits & 64);
+      e.kamikaze = !!(bits & 128);
+      e.targetId = tid || null;
+      if (tid) { const t = m.get(tid); if (t) e.aim = { x: t.x, y: t.y, z: t.z }; }
+    }
+    for (const e of [...m.entities.values()]) {
+      if (seen.has(e.id)) continue;
+      m._remove(e);
+      m.dispatchEvent(new CustomEvent('death', { detail: e }));
+    }
+
+    // details of our own units
+    for (const e of m.entities.values()) if (e.owner === m.local.index) { e.order = null; if (e.jobs) e.jobs = []; }
+    for (const [idStr, d] of Object.entries(s.mine || {})) {
+      const e = m.get(+idStr);
+      if (!e) continue;
+      if (d.q) e.queue = d.q.map(([what, t, total]) => (what.startsWith('r:') ? { research: what.slice(2), t, total, cost: {} } : { defId: what, t, total, cost: {} }));
+      else if (e.queue) e.queue = [];
+      if (d.a) for (const [aid, cd, locked] of d.a) { const ab = m.abilityFor(e, aid); if (ab) { ab.cd = cd; ab.locked = !!locked; } }
+      if (d.a) e.abilities = e.abilities.filter((ab) => d.a.some((x) => x[0] === ab.id));
+      if (d.f != null) { e.fuel = d.f; e.flares = d.fl; }
+      if (d.c) e.cargo = d.c;
+      if (d.j) e.jobs = d.j;
+      if (d.o) {
+        const [type, x, z, tid, ax, az, lx, lz] = d.o;
+        e.order = { type, x, z, targetId: tid, buildingId: tid, ax, az, lx, lz };
+      }
+      if (d.r) e.rally = { x: d.r[0], z: d.r[1] };
+    }
+
+    // our nation
+    const p = m.local, me = s.me;
+    if (me) {
+      Object.assign(p.stocks, me.s);
+      p.rates = me.r; p.power = me.pw; p.shortages = new Set(me.sh); p.stability = me.st; p.population = me.po;
+      p.indices = me.ix; p.indexTarget = me.it; p.mods = me.md; p.upgrades = me.up; p.stats = me.sa; p.military = me.mi; p.low = me.lo || {};
+      for (const id of me.kn || []) {
+        if (p.known.has(id)) continue;
+        const b = m.get(id);
+        if (b) p.known.set(id, { x: b.x, z: b.z, defId: b.defId, owner: b.owner });
+      }
+      if (p.alive && !me.al) {
+        p.alive = false;
+        m.dispatchEvent(new CustomEvent('defeated', { detail: { reason: me.fa } }));
+      }
+    }
+    s.al.forEach((a, i) => { if (i !== m.local.index) m.players[i].alive = !!a; });
+
+    // missiles and shells
+    const seenP = new Set();
+    const V = THREE.Vector3;
+    for (const a of s.pr) {
+      const [id, kind, owner, px, py, pz, tx, ty, tz, tid, tpid, t, T, fx, fy, fz, flags, vy, src] = a;
+      seenP.add(id);
+      if (this.gone.has(id)) continue;
+      let pr = m.projectiles.find((q) => q.id === id);
+      if (!pr) {
+        pr = m.spawnProjectile({ kind, owner, from: new V(fx, fy, fz), to: new V(tx, ty, tz), targetId: tid || null, targetProjId: tpid || null, dmg: 0, nuclear: !!(flags & 1), heavy: !!(flags & 2), sourceId: src || null, id });
+        pr.pos.set(px, py, pz); pr.t = t; pr.T = T; pr.vy = vy;
+        pr.obj.position.copy(pr.pos);
+      } else {
+        pr.to.set(tx, ty, tz);
+        pr.targetId = tid || null;
+        if (pr.T) { pr.T = T; if (Math.abs(pr.t - t) > 0.05) pr.t = t; }
+        if (pr.pos.distanceTo(new V(px, py, pz)) > 8) pr.pos.set(px, py, pz);
+      }
+    }
+    for (const pr of [...m.projectiles]) if (pr.alive && !seenP.has(pr.id)) m._removeProjectile(pr);
+    if (this.gone.size > 4000) this.gone = new Set([...this.gone].slice(-1000));
+
+    for (const [name, args] of s.fx || []) { if (!this.first) m.effects.replay(name, args); }
+
+    if (s.ov != null && !m.over) {
+      m.over = true;
+      m.winner = s.ov >= 0 ? m.players[s.ov] : null;
+      m.fog.revealAll = true;
+      if (s.st) s.st.forEach((st, i) => { if (i !== m.local.index) m.players[i].stats = st; });
+      m.dispatchEvent(new CustomEvent('end', { detail: { winner: m.winner, localWon: m.winner === m.local, reason: 'capitol' } }));
+    }
+    this.first = false;
+  }
+}
