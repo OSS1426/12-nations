@@ -11,7 +11,7 @@ import { MOVE_ORDERS } from './match.js';
 
 const ghostOk = new THREE.MeshBasicMaterial({ color: '#69db7c', transparent: true, opacity: 0.45, depthWrite: false });
 const ghostBad = new THREE.MeshBasicMaterial({ color: '#ff6b6b', transparent: true, opacity: 0.45, depthWrite: false });
-const PIN_COLOURS = { move: '#4dabf7', amove: '#ff6b6b', attack: '#ff6b6b', patrol: '#51cf66', unload: '#ffd43b', airdrop: '#ffd43b', board: '#ffd43b' };
+const PIN_COLOURS = { move: '#4dabf7', amove: '#ff6b6b', attack: '#ff6b6b', patrol: '#51cf66', unload: '#ffd43b', airdrop: '#ffd43b', board: '#ffd43b', strike: '#ffd43b', full: '#ff3b30' };
 const ringCache = new Map();
 function ringGeo(r, w = 1.4) {
   const key = `${Math.round(r)}:${w}`;
@@ -101,6 +101,7 @@ export class Controller extends EventTarget {
     if (!this.ownUnits().length) return;
     if (k === 'delete' || (k === 'x' && !e.ctrlKey)) this.m.stop(this.ownUnits().map((u) => u.id));
     if (k === 'a' && e.shiftKey) this.beginOrder('attack');
+    if (k === 'b' && e.shiftKey) this.m.recallAir(this.m.local.index, this.ownUnits().filter((u) => u.domain === 'air').map((u) => u.id));
     if (k === 'p' && e.shiftKey) this.beginOrder('patrol');
   }
 
@@ -129,6 +130,7 @@ export class Controller extends EventTarget {
 
   // ------------------------------------------------------------ taps
   tap(ndc, { right = false, shift = false } = {}) {
+    if (this.pendingAttack) { this.pendingAttack = null; this.emit('pick-weapon', null); }
     if (this.mode) {
       const ent = this.mode.type !== 'place' ? this.pickEntity(ndc) : null;
       const g = ent ? { x: ent.x, z: ent.z } : this.pickGround(ndc);
@@ -180,16 +182,50 @@ export class Controller extends EventTarget {
     } else this.clearSelection();
   }
 
+  // Weapons the selected units could attack with: guns, and each missile type.
+  attackOptions(units, target, point) {
+    const opts = new Map();
+    for (const u of units) {
+      const guns = target ? this.m.canHit(u, target) : u.weapons.length > 0;
+      if (guns) { const o = opts.get('guns') || { id: 'guns', name: 'Guns', n: 0 }; o.n++; opts.set('guns', o); }
+      for (const ab of this.m.strikeAbilities(u, target, point)) {
+        const o = opts.get(ab.id) || { id: ab.id, name: ab.name, n: 0, salvo: ab.salvo || 0 };
+        o.n++;
+        opts.set(ab.id, o);
+      }
+    }
+    return [...opts.values()];
+  }
+
+  // The player picked a weapon in the attack picker (null: automatic).
+  finishAttack(weapon) {
+    const pa = this.pendingAttack;
+    this.pendingAttack = null;
+    this.emit('pick-weapon', null);
+    if (pa) this.command(pa.point, pa.target && this.m.get(pa.target.id) ? pa.target : null, pa.kind, weapon || null);
+  }
+
   // kind: 'move' | 'attack' (attack-move / attack a target) | 'patrol'
-  command(point, target = null, kind = null) {
+  // weapon: undefined asks the player when there is a choice of weapons.
+  command(point, target = null, kind = null, weapon = undefined) {
     const units = this.ownUnits();
     if (!units.length) return;
     const ids = units.map((u) => u.id);
     kind ||= target ? 'attack' : 'move';
+    if ((target || kind === 'attack') && weapon === undefined) {
+      const options = this.attackOptions(units, target, point);
+      if (options.length > 1) {
+        this.pendingAttack = { point, target, kind };
+        this.emit('pick-weapon', { options, target });
+        return;
+      }
+      weapon = null;
+    }
     if (this.planner.active) {
       let step;
-      if (target) step = { unitIds: ids, type: 'attack', targetId: target.id, x: target.x, z: target.z, label: `Attack ${target.def.name}` };
-      else if (kind === 'attack') step = { unitIds: ids, type: 'amove', x: point.x, z: point.z, label: 'Attack this area' };
+      const wname = weapon && weapon !== 'guns' ? ` (${this.m.abilityFor(units.find((u) => this.m.abilityFor(u, weapon)), weapon)?.name || weapon})` : '';
+      if (target) step = { unitIds: ids, type: 'attack', targetId: target.id, x: target.x, z: target.z, weapon, label: `Attack ${target.def.name}${wname}` };
+      else if (kind === 'attack') step = { unitIds: ids, type: 'amove', x: point.x, z: point.z, weapon, label: `Attack this area${wname}` };
       else if (kind === 'patrol') step = { unitIds: ids, type: 'patrol', x: point.x, z: point.z, label: 'Patrol' };
       else step = { unitIds: ids, type: 'move', x: point.x, z: point.z, label: 'Move' };
       step.units = summarize(units);
@@ -198,8 +234,8 @@ export class Controller extends EventTarget {
       return;
     }
     let r;
-    if (target) r = this.m.orderAttack(ids, target.id);
-    else if (kind === 'attack') r = this.m.orderAttackMove(ids, point.x, point.z);
+    if (target) r = this.m.orderAttack(ids, target.id, weapon);
+    else if (kind === 'attack') r = this.m.orderAttackMove(ids, point.x, point.z, weapon);
     else if (kind === 'patrol') r = this.m.orderPatrol(ids, point.x, point.z);
     else r = this.m.orderMove(ids, point.x, point.z);
     if (r && r.ok === false && r.reason) this.emit('toast', { text: r.reason, kind: 'warn' });
@@ -255,6 +291,13 @@ export class Controller extends EventTarget {
     this.emit('mode');
   }
 
+  // Full attack: the next tap picks the target for every capable unit and launcher.
+  beginFullAttack() {
+    this.cancelMode();
+    this.mode = { type: 'full' };
+    this.emit('mode');
+  }
+
   beginPlacement(defId, builderId) {
     this.cancelMode();
     const ghost = getBuildingModel(defId, { team: '#ffffff', biome: 'temperate' });
@@ -286,14 +329,33 @@ export class Controller extends EventTarget {
       this.emit('selection');
       return;
     }
-    const ring = new THREE.Mesh(ringGeo(ab.range, Math.max(1.5, ab.range / 120)), new THREE.MeshBasicMaterial({ color: abilityId === 'nuclear' ? '#ffd43b' : '#ff8787', transparent: true, opacity: 0.7, depthWrite: false, side: THREE.DoubleSide }));
+    const ring = new THREE.Mesh(ringGeo(ab.range, Math.max(1.5, ab.range / 120)), new THREE.MeshBasicMaterial({ color: ab.nuke ? '#ffd43b' : '#ff8787', transparent: true, opacity: 0.7, depthWrite: false, side: THREE.DoubleSide }));
     ring.position.set(e.x, 1, e.z);
     const r = ab.splash ? ab.splash + (ab.spread || 0) : 8;
     const cross = new THREE.Mesh(ringGeo(r, Math.max(1, r * 0.1)), new THREE.MeshBasicMaterial({ color: '#ffe066', transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }));
     cross.visible = false;
     this.m.root.add(ring, cross);
-    this.mode = { type: 'ability', entityId, abilityId, ring, cross, ab };
+    this.mode = { type: 'ability', entityId, abilityId, ring, cross, ab, pts: [], pins: [] };
     this.emit('mode');
+  }
+
+  // Salvo targeting: each tap adds a target, then Fire (or the last slot) launches.
+  _addSalvoPoint(md, g) {
+    md.pts.push({ x: g.x, z: g.z });
+    const pin = new THREE.Mesh(ringGeo(md.ab.splash || 8, Math.max(1, (md.ab.splash || 8) * 0.18)), new THREE.MeshBasicMaterial({ color: '#ffd43b', transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }));
+    pin.position.set(g.x, Math.max(0, this.m.world.height(g.x, g.z)) + 1.2 + md.pts.length * 0.15, g.z);
+    this.m.root.add(pin);
+    md.pins.push(pin);
+    if (md.pts.length >= md.ab.salvo) this.fireSalvo();
+    else this.emit('mode');
+  }
+
+  // Fill the remaining salvo slots with the last target and fire.
+  fireSalvo(fill = false) {
+    const md = this.mode;
+    if (md?.type !== 'ability' || !md.pts.length) return;
+    if (fill) while (md.pts.length < md.ab.salvo) md.pts.push({ ...md.pts[md.pts.length - 1] });
+    this._useAbilityAt(md, md.pts);
   }
 
   _hover(g) {
@@ -313,6 +375,20 @@ export class Controller extends EventTarget {
   confirmMode(g, ent = null) {
     const md = this.mode;
     if (!md) return;
+    if (md.type === 'full') {
+      const target = ent && ent.owner !== this.m.local.index ? ent : null;
+      this.cancelMode();
+      if (this.planner.active) {
+        this.planner.add({ unitIds: [], type: 'full', targetId: target?.id ?? null, x: g.x, z: g.z, label: 'Full attack', units: 'Every unit and launcher' });
+        this.emit('toast', { text: 'Step added to plan: Full attack', kind: 'info' });
+        return;
+      }
+      const r = this.m.fullAttack(this.m.local.index, g.x, g.z, target?.id ?? null);
+      if (r && r.ok === false && r.reason) this.emit('toast', { text: r.reason, kind: 'warn' });
+      this.ping(g.x, g.z, 'full');
+      this.emit('order', { type: 'full', point: g });
+      return;
+    }
     if (md.type === 'order') {
       const target = ent && ent.owner !== this.m.local.index && md.order === 'attack' ? ent : null;
       this.cancelMode();
@@ -331,21 +407,30 @@ export class Controller extends EventTarget {
       const e = this.m.get(md.entityId);
       if (!e) { this.cancelMode(); return; }
       if (Math.hypot(g.x - e.x, g.z - e.z) > md.ab.range) { this._hover(g); this.emit('toast', { text: 'Out of range', kind: 'warn' }); return; }
+      if (md.ab.salvo > 1 && !this.planner.active) { this._addSalvoPoint(md, g); return; }
       if (this.planner.active) {
         this.planner.add({ unitIds: [e.id], type: 'ability', abilityId: md.abilityId, x: g.x, z: g.z, label: md.ab.name, units: summarize([e]) });
         this.emit('toast', { text: `Step added to plan: ${md.ab.name}`, kind: 'info' });
         this.cancelMode();
         return;
       }
-      const r = this.m.useAbility(md.entityId, md.abilityId, g);
-      if (r && r.ok === false) { this.emit('toast', { text: r.reason, kind: 'warn' }); return; }
-      this.ping(g.x, g.z, md.ab.land ? 'unload' : 'attack');
-      this.cancelMode();
-      if (r?.projectile) this.emit('launched', r.projectile);
-      else if (r?.pending) this.emit('launch-pending', { sourceId: md.entityId });
-      this.emit('ability', { id: md.abilityId });
-      this.emit('selection');
+      this._useAbilityAt(md, g);
     }
+  }
+
+  _useAbilityAt(md, target) {
+    const r = this.m.useAbility(md.entityId, md.abilityId, target);
+    if (r && r.ok === false) {
+      this.emit('toast', { text: r.reason, kind: 'warn' });
+      if (Array.isArray(target)) this.cancelMode();
+      return;
+    }
+    for (const g of Array.isArray(target) ? target : [target]) this.ping(g.x, g.z, md.ab.land ? 'unload' : 'attack');
+    this.cancelMode();
+    if (r?.projectile) this.emit('launched', r.projectile);
+    else if (r?.pending) this.emit('launch-pending', { sourceId: md.entityId });
+    this.emit('ability', { id: md.abilityId });
+    this.emit('selection');
   }
 
   cancelMode() {
@@ -353,6 +438,7 @@ export class Controller extends EventTarget {
     if (!md) return;
     if (md.ghost) this.m.root.remove(md.ghost);
     if (md.ring) this.m.root.remove(md.ring, md.cross);
+    for (const pin of md.pins || []) this.m.root.remove(pin);
     this.mode = null;
     this.emit('mode');
   }

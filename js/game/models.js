@@ -203,6 +203,19 @@ const UNIT_BUILDERS = {
     box(g, 0.6, 1.4, 0.1, mat(C.stealth), -6.2, -0.9);
     box(g, 0.6, 0.1, 2, mat(C.stealth), -6.2, -0.25);
   },
+  // ballistic-missile submarine: longer, wider hull with a missile deck behind the sail
+  ssbn(g, o) {
+    tube(g, 1.25, 14, mat(C.stealth), 0, -0.25, 0, 16);
+    sphere(g, 1.25, mat(C.stealth), 7, -0.25, 0).scale.set(1.3, 1, 1);
+    nose(g, 1.25, 3.2, mat(C.stealth), -8.6, -0.25, 0, 16).rotation.z = Math.PI / 2;
+    box(g, 2.4, 2, 0.7, mat(C.stealth), 3.6, 0.5);
+    box(g, 2.42, 0.3, 0.72, mat(o.team), 3.6, 2.5);
+    box(g, 3.4, 0.1, 0.5, mat(C.stealth), 3.6, 1.7);
+    box(g, 7.2, 0.5, 1.5, mat('#24282c'), -1.8, 0.75);
+    for (let i = 0; i < 6; i++) for (const z of [-0.4, 0.4]) cyl(g, 0.26, 0.26, 0.06, mat(C.metal), -4.6 + i * 1.12, 1.25, z, 8);
+    box(g, 0.8, 1.8, 0.12, mat(C.stealth), -9.4, -1.1);
+    box(g, 0.8, 0.12, 2.6, mat(C.stealth), -9.4, -0.3);
+  },
   supply_ship(g, o) {
     box(g, 12, 2, 3, mat(C.naval), 0, -0.8);
     nose(g, 1.5, 2.6, mat(C.naval), 7.2, 0.2, 0, 4).scale.set(1, 0.75, 1);
@@ -380,6 +393,42 @@ const BUILDING_BUILDERS = {
     cyl(g, 0.8, 0.8, 0.3, mat(C.dark), 2.7, 6.4, -1.5, 12).rotation.x = Math.PI / 2;
     const belt = box(g, 6, 0.3, 0.8, mat(C.dark), 2, 1.8, 2.2); belt.rotation.z = 0.35;
     const pile = new THREE.Mesh(geo('pile', () => new THREE.ConeGeometry(1.8, 1.8, 7)), mat('#8a7a68')); pile.position.set(-1, 0.9, 0); g.add(pile);
+  },
+  uranium_mine(g, o) {
+    cyl(g, 4, 3, 0.5, mat('#55503f'), -0.5, 0, 0, 14);
+    box(g, 0.35, 7, 0.35, mat(C.metal), 2.2, 0, -1.6); box(g, 0.35, 7, 0.35, mat(C.metal), 3.6, 0, -1.6);
+    box(g, 2, 0.4, 0.4, mat(o.team), 2.9, 7, -1.6);
+    const pile = new THREE.Mesh(geo('upile', () => new THREE.ConeGeometry(1.6, 1.6, 7)), mat('#b7c43a', { emissive: '#2f3a00' })); pile.position.set(-1, 0.8, 0.4); g.add(pile);
+    for (let i = 0; i < 3; i++) cyl(g, 0.45, 0.45, 1, mat('#e8c21c'), -3 + i * 1.1, 0.5, 2.8, 10);
+    box(g, 2.8, 1.8, 2.2, mat(C.concrete), 2.8, 0.5, 2);
+    box(g, 0.9, 0.9, 0.05, mat('#e8c21c'), 2.8, 1.2, 3.12);
+  },
+  enrichment(g, o) {
+    box(g, 12, 0.3, 10, mat(C.concrete));
+    box(g, 10, 3.2, 5, mat('#c9c6bc'), -0.5, 0.3, -1.8);
+    box(g, 10.1, 0.4, 5.1, mat(o.team), -0.5, 3.5, -1.8);
+    for (let i = 0; i < 6; i++) for (let r = 0; r < 2; r++) cyl(g, 0.38, 0.38, 3, mat(C.light), -4.2 + i * 1.5, 0.3, 2 + r * 1.4, 10);
+    cyl(g, 0.55, 0.7, 7, mat(C.light), 4.6, 0.3, -3.6, 10);
+    box(g, 1, 1, 0.06, mat('#e8c21c'), -0.5, 1.6, 0.73);
+  },
+  house(g, o) {
+    box(g, 5, 0.25, 5, mat(C.field));
+    box(g, 3.4, 2.2, 2.8, mat('#e7dcc5'), 0, 0.25);
+    const roof = new THREE.Mesh(geo('hroof', () => new THREE.CylinderGeometry(0, 2.6, 1.6, 4, 1).rotateY(Math.PI / 4)), mat(o.team));
+    roof.scale.set(1, 1, 0.85); roof.position.set(0, 3.25, 0); g.add(roof);
+    box(g, 0.7, 1.2, 0.08, mat('#6b4a2f'), 0.5, 0.25, 1.42);
+    box(g, 0.6, 0.6, 0.08, mat(C.glass), -0.9, 1.1, 1.42);
+    box(g, 0.4, 1.2, 0.4, mat(C.roof), -1, 3, -0.6);
+  },
+  complex(g, o) {
+    box(g, 12, 0.3, 12, mat(C.concrete));
+    const towers = [[-3, -3, 14], [3, -2.5, 10], [-2.5, 3, 8], [3, 3, 12]];
+    for (const [x, z, h] of towers) {
+      box(g, 3.6, h, 3.6, mat('#d9d4c8'), x, 0.3, z);
+      for (let y = 1.4; y < h - 0.5; y += 1.4) box(g, 3.64, 0.45, 3.64, mat(C.glass), x, 0.3 + y, z);
+      box(g, 3.7, 0.4, 3.7, mat(o.team), x, 0.3 + h, z);
+    }
+    box(g, 4, 0.1, 4, mat(C.field), 0, 0.3, 0);
   },
   army_base(g, o) {
     box(g, 13, 0.3, 11, mat(C.concrete));
@@ -594,6 +643,9 @@ export function makeProjectileModel(kind, team) {
     case 'nuclear':
       tube(g, 0.6, 4.6, mat(C.white), 0, 0, 0, 10); nose(g, 0.6, 1.6, mat('#f2c230'), 3.1, 0, 0, 10);
       box(g, 0.9, 0.05, 1.8, mat(C.dark), -2, -0.02); break;
+    case 'hpm': // hypersonic glide vehicle: dark wedge with a glowing hot nose
+      tube(g, 0.34, 3.2, mat('#2b2f36'), 0, 0, 0, 8); nose(g, 0.34, 1.4, mat('#ff9b4a', { emissive: '#ff6a1a' }), 2.3, 0, 0, 8);
+      box(g, 1.6, 0.05, 1.5, mat('#2b2f36'), -0.6, -0.1); box(g, 0.5, 0.5, 0.05, mat(team || C.dark), -1.3, 0.25); break;
     case 'cruise':
       tube(g, 0.25, 2.2, mat(C.light), 0, 0, 0, 8); nose(g, 0.25, 0.6, mat(C.dark), 1.4);
       box(g, 0.4, 0.04, 1.8, mat(C.light), 0, 0); break;

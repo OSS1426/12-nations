@@ -2,7 +2,7 @@
 
 A 3D, mobile-friendly, real-time geopolitical strategy game for the browser, built with Three.js. Twelve fictional superpowers, procedurally generated flags and maps, and an economy where every action has a cost.
 
-This is **build 3**: Solo Mode against the computer, a Tutorial, accounts and lobbies on Google Sheets, and live Rivals battles for 2 to 12 players. It has music and sound effects, an opening cinematic (`media/12-nations-intro.mp4` is the same intro as a video). See `3d_geopolitical_strategy_game_design_prompt.md` for the full brief.
+This is **build 4**: Solo Mode against the computer (Easy, Normal or Hard), a Tutorial, accounts and lobbies on Google Sheets, and live Rivals battles for 2 to 12 players. It has music and sound effects, an opening cinematic (`media/12-nations-intro.mp4` is the same intro as a video), and Solo battles are saved on the device so a refresh or the back button never loses a game. See `3d_geopolitical_strategy_game_design_prompt.md` for the full brief.
 
 ## Run it
 
@@ -31,7 +31,7 @@ Without a server the game runs offline: players are guests and only Solo works. 
 3. **Deploy > New deployment > Web app**, with **Execute as: Me** and **Who has access: Anyone**.
 4. Paste the Web app URL (ending in `/exec`) into `apiUrl` in `js/config.js`.
 
-After changing the script, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same. **Build 3 changed `server/Code.gs`** (it now relays Rivals battles): paste the new file over the old one and publish a new version this way.
+After changing the script, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same. **Build 4 changed `server/Code.gs`** (it fixes the "Server error" when the host starts a Rivals match): paste the new file over the old one and publish a new version this way.
 
 What the server does:
 
@@ -63,6 +63,18 @@ What the server does:
 | 360° camera | The camera button in the corner, with something selected | Same; drag to orbit; Esc to exit |
 
 New players can start the **Tutorial** from the title screen: 13 short steps in a real match against a computer that holds back until training ends.
+
+Buttons are icons with short labels. Hover (or press and hold on a phone) to read the full description. On phones the game runs full screen in landscape and the controls scale to the screen.
+
+- **Attack with everything selected:** select several units and attack. When they can attack in more than one way (guns, missiles, a nuclear strike) you pick the weapon, or **Auto** for each unit's best. Submarines and missile launchers fire their missiles at targets their guns can't reach.
+- **Salvos:** Tomahawks (carrier), HPM (secret missile base) and the nuclear submarine's ballistic missiles fire several at once. Tap up to the salvo size of targets, then **Fire**, or **×N here** to put them all on one target.
+- **Full Attack** (left rail): every unit and facility that can fire attacks the spot you tap with its default weapon.
+- **Recall air** (left rail, or **Base** on selected aircraft): aircraft fly to the nearest airbase or carrier with room and stay parked to save fuel. If that base or carrier drops to 20% health, its aircraft scramble.
+- **Nuclear weapons** need enriched uranium (U-235) from a **Uranium mine** and an **Enrichment plant**, cost far more, and each launcher can fire one every 30 minutes. A blast leaves a crater with rubble and a radioactive zone for 10 seconds.
+- **Hack** (university): answer a question about a rival's forces right now. A correct answer shuts their power plants and blinds their air defence for 1 minute.
+- **Population:** at most 500 people and 50 buildings. A **House** homes 25, a **Complex** 100. Losing homes frustrates people, which lowers stability and slows unit production.
+- **Saving:** Solo battles save every 30 seconds, when the page is hidden, from the menu (**Save game**) and when you leave. After a refresh the battle continues; after signing in later the title screen offers to continue it. The phone's back button asks "Exit the game?" first.
+- **Auto sign-out:** after 2 hours without activity, but never during a battle.
 
 - **Builder:** builds everything. Select it, pick a building, tap inside your territory. Place more buildings to queue them; the builder works through the list, and × on a job cancels it with a refund. Idle builders repair the nearest damaged building by themselves.
 - **Production:** select a base, factory, shipyard or airbase and queue units. × cancels a queued unit (full refund if it hasn't started). Tap the map while a building is selected to set its rally point.
@@ -100,12 +112,14 @@ js/game/scene.js      sky, light, shadows and tone mapping
 js/game/effects.js    explosions, smoke trails and other particles
 js/game/tutorial.js   in-game tutorial
 js/game/intro.js      opening cinematic
+js/game/save.js       Solo checkpoints on the device (save, refresh, continue)
 js/audio/sound.js     music and sound effects, made in the browser (no audio files)
 js/net/api.js         client for the Apps Script server
 js/net/link.js        Rivals connection: Apps Script relay and direct WebRTC link
 js/net/sync.js        Rivals battle sync between host and players
 server/Code.gs        the Apps Script server: accounts, lobbies and the battle relay (paste into Apps Script)
-media/                the intro as a video
+media/                the intro as a video and the app icons
+manifest.json         full-screen landscape web app settings
 js/lib/               three.js r187 (MIT)
 ```
 
@@ -118,9 +132,8 @@ To rebalance the game, edit the numbers in `js/data/`.
 
 ### Suggested additions to the brief
 
-- **Cyber command:** hack enemy radars to blind them for a while, or disrupt their power grid.
+- **Cyber command:** more hacks, such as stealing a rival's research or faking radar contacts.
 - **Space:** reconnaissance satellites that periodically reveal a strip of the map, and anti-satellite weapons to shoot them down.
 - **Electronic warfare:** jammer aircraft and ground units that shrink enemy radar and SAM ranges.
-- **Hypersonic missiles:** very fast and hard to intercept, very expensive.
 - **Special forces and intelligence:** sabotage, and spies that reveal enemy production queues.
 - **Supply lines:** units far from friendly territory slowly lose fuel and ammunition unless supply ships or airlifters keep up.

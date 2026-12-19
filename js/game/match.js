@@ -7,7 +7,7 @@
 
 import * as THREE from 'three';
 import { UNITS, PROJECTILES, weaponsOf, abilitiesOf } from '../data/units.js';
-import { BUILDINGS, STARTING_BUILDINGS, RESEARCH, researchCost, researchTime } from '../data/buildings.js';
+import { BUILDINGS, STARTING_BUILDINGS, RESEARCH, researchCost, researchTime, MAX_BUILDINGS, MAX_POPULATION } from '../data/buildings.js';
 import { NATION_BY_ID, nationProfile } from '../data/nations.js';
 import { World, WORLD_SIZE, GRID, applyFogOfWar } from './world.js';
 import { getUnitModel, getBuildingModel, makeProjectileModel, makeParachute } from './models.js';
@@ -17,12 +17,15 @@ import { QUALITY } from './scene.js';
 import { FogOfWar } from './fog.js';
 import { makeRng } from '../util/rng.js';
 import { MARKET, TRADE_LOT } from '../data/resources.js';
+import { restoreInto } from './save.js';
 
 export const AIR_ALT = { fighter: 30, tanker: 38, aewc: 42, airlifter: 32, drone: 24, stealth_bomber: 40, helicopter: 13 };
 const TURN = { ground: 4, sea: 0.9, air: 1.4 };
 const HALF = WORLD_SIZE / 2;
 export const STOCK_KEYS = ['treasury', 'water', 'food', 'oil', 'minerals'];
-const STOCK_NAMES = { treasury: 'Money', water: 'Water', food: 'Food', oil: 'Oil', minerals: 'Minerals' };
+// Uranium ore and enriched uranium only matter for nuclear weapons: no alerts or shortages.
+export const ALL_STOCKS = [...STOCK_KEYS, 'uranium', 'enriched'];
+const STOCK_NAMES = { treasury: 'Money', water: 'Water', food: 'Food', oil: 'Oil', minerals: 'Minerals', uranium: 'Uranium ore', enriched: 'Enriched uranium' };
 // Alert levels by amount, on top of the time-until-empty warnings.
 const LOW_STOCK = { treasury: 500, water: 120, food: 120, oil: 120, minerals: 100 };
 const CRIT_STOCK = { treasury: 120, water: 35, food: 35, oil: 35, minerals: 25 };
@@ -37,11 +40,19 @@ const plinthGeo = new THREE.BoxGeometry(1, 1, 1);
 const plinthMat = new THREE.MeshLambertMaterial({ color: '#9a978e' });
 const blipGeo = new THREE.SphereGeometry(1, 16, 10);
 const blipMat = new THREE.MeshBasicMaterial({ color: '#ff4d3d', transparent: true, opacity: 0.22, depthWrite: false });
+// hacked power plants and air defences: a flickering wire cage
+const glitchGeo = new THREE.IcosahedronGeometry(1, 1);
+const glitchMat = new THREE.MeshBasicMaterial({ color: '#c64dff', wireframe: true, transparent: true, opacity: 0.7, depthWrite: false });
+const glitchMat2 = new THREE.MeshBasicMaterial({ color: '#3ee6ff', wireframe: true, transparent: true, opacity: 0.5, depthWrite: false });
+export const hackable = (e) => e.kind === 'building' && (e.def.power > 0 || !!e.def.radar || e.weapons.some((w) => /[amb]/.test(w.targets)));
 
 let nextId = 1;
 const dist2 = (a, b) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const angDiff = (a, b) => { let d = b - a; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return d; };
+
+const fmtTime = (s) => (s >= 90 ? `${Math.floor(s / 60)}:${String(Math.ceil(s % 60)).padStart(2, '0')}` : `${Math.ceil(s)}s`);
+export function scaleCost(cost = {}, n = 1) { return Object.fromEntries(Object.entries(cost).map(([k, v]) => [k, v * n])); }
 
 export function targetLetter(t) {
   if (t.kind === 'building' || t.domain === 'ground') return 'g';
@@ -49,11 +60,14 @@ export function targetLetter(t) {
 }
 
 // Orders that send units somewhere (used for destination pins).
-export const MOVE_ORDERS = new Set(['move', 'amove', 'patrol', 'attack', 'unload', 'airdrop', 'board']);
+export const MOVE_ORDERS = new Set(['move', 'amove', 'patrol', 'attack', 'unload', 'airdrop', 'board', 'strike']);
+// Abilities that can strike a target, in the order a unit picks them by default.
+export const STRIKE_ABILITIES = ['ballistic', 'slbm', 'bm_salvo', 'cruise', 'tomahawk', 'hpm', 'mirv', 'torpedo', 'nuclear'];
 
 export class Match extends EventTarget {
   // players: [{ nationId, ai, local, remote, name }]
-  constructor({ scene, mode, players, seed, localIndex = 0, role = 'solo', tutorial = false }) {
+  // restore: a checkpoint (see save.js) to continue instead of a fresh start
+  constructor({ scene, mode, players, seed, localIndex = 0, role = 'solo', tutorial = false, restore = null }) {
     super();
     this.scene = scene;
     this.mode = mode;
@@ -74,6 +88,17 @@ export class Match extends EventTarget {
     this.hotspots = new Map();
     this.effects = new Effects(scene);
     this.effects.heightAt = (x, z) => Math.max(0, this.world.height(x, z));
+    this.effects.modelFor = (defId, owner) => {
+      const p = this.players[owner];
+      if (!p) return null;
+      if (UNITS[defId]) return getUnitModel(defId, { team: p.color, tier: 2, biome: p.profile.biome, domain: UNITS[defId].domain });
+      if (BUILDINGS[defId]) return getBuildingModel(defId, { team: p.color, biome: p.profile.biome });
+      return null;
+    };
+    this.craters = [];
+    this.effects.onCrater = (x, z, r) => { this.world.crater(x, z, r); this.craters.push({ x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10, r: Math.round(r * 10) / 10 }); };
+    this.effects.onShock = (x, z, r, strength) => this._shockwave(x, z, r, strength);
+    this.radZones = [];
     this.fog = new FogOfWar();
     this.root = new THREE.Group();
     scene.add(this.root);
@@ -86,7 +111,9 @@ export class Match extends EventTarget {
     this._econTimer = 0;
     this._sepTimer = 0;
     this.outbox = null; // host: (seat, note) => void, set by net/sync.js
-    if (role !== 'client') {
+    if (role !== 'client' && restore) {
+      restoreInto(this, restore);
+    } else if (role !== 'client') {
       this._setupStart();
       for (const p of this.players) this._economyTick(p, 0);
     } else {
@@ -106,10 +133,10 @@ export class Match extends EventTarget {
     return {
       index: i, nation, profile, name: p.name || nation.name, ai: !!p.ai, local: !!p.local, remote: !!p.remote, alive: true,
       color: nation.color, flag, flagTex,
-      stocks: { ...profile.startStocks }, indices: { ...profile.indices }, indexTarget: { ...profile.indices },
-      population: profile.population, stability: 70,
+      stocks: { uranium: 0, enriched: 0, ...profile.startStocks }, indices: { ...profile.indices }, indexTarget: { ...profile.indices },
+      population: profile.population, stability: 70, housing: profile.population, frustration: 0, hackedUntil: 0, hack: null,
       power: { supply: 0, demand: 0, ratio: 1 }, shortages: new Set(), rates: {}, low: {},
-      mods: { build: 1, speed: 1, accuracy: 0.85, heal: 1, eff: 1 },
+      mods: { build: 1, speed: 1, accuracy: 0.85, heal: 1, eff: 1, produce: 1 },
       upgrades: Object.fromEntries(Object.keys(RESEARCH).map((k) => [k, 0])),
       sensors: [], detected: new Set(), known: new Map(), weariness: 0, outrage: 0,
       stats: { built: 0, lost: 0, kills: 0, launched: 0 }, noteCd: {},
@@ -176,11 +203,18 @@ export class Match extends EventTarget {
     }
     if (this.world.ownerAt(x, z) !== owner) return { ok: false, reason: 'Only inside your own territory' };
     if (def.coastal && !this.world.isCoastal(x, z, r)) return { ok: false, reason: 'Must touch the sea' };
+    if (this.buildingCount(owner) >= MAX_BUILDINGS) return { ok: false, reason: `Limit reached: ${MAX_BUILDINGS} buildings per nation` };
     for (const e of this.entities.values()) {
       if (e.kind !== 'building') continue;
       if (Math.hypot(e.x - x, e.z - z) < r + e.radius + 2) return { ok: false, reason: 'Too close to another building' };
     }
     return { ok: true };
+  }
+
+  buildingCount(owner) {
+    let n = 0;
+    for (const e of this.entities.values()) if (e.kind === 'building' && e.owner === owner) n++;
+    return n;
   }
 
   // ------------------------------------------------------- entities
@@ -232,6 +266,7 @@ export class Match extends EventTarget {
       radius: (def.size || 1) * (def.domain === 'sea' ? 7.5 : def.domain === 'air' ? 6 : 4),
     };
     e.weapon = e.weapons[0] || null;
+    if (def.nuclear && p.profile.nuclear) e.abilities.push({ ...def.nuclear, cd: 0 });
     if (e.cargo) e.abilities.push({ id: 'unload', name: 'Land troops', targeted: true, land: true, range: 900, cost: {}, cooldown: 2, cd: 0, desc: 'Sail to the shore and put the troops ashore' });
     e.hp = e.maxHp;
     if (e.domain === 'air') e.y = Math.max(0, this.world.height(x, z)) + e.alt;
@@ -343,8 +378,11 @@ export class Match extends EventTarget {
   }
 
   // ------------------------------------------------------- orders
+  // The units a player order applies to; a new order replaces any order saved for after refuelling.
   _units(ids) {
-    return ids.map((id) => this.entities.get(id)).filter((e) => e && e.kind === 'unit' && !e.carrier && !e.drop);
+    const list = ids.map((id) => this.entities.get(id)).filter((e) => e && e.kind === 'unit' && !e.carrier && !e.drop);
+    for (const e of list) e.resume = null;
+    return list;
   }
 
   // Move (or attack-move with type 'amove') in a loose formation.
@@ -357,7 +395,7 @@ export class Match extends EventTarget {
       const ox = units.length > 1 ? ((k % cols) - (cols - 1) / 2) * spacing : 0;
       const oz = units.length > 1 ? (Math.floor(k / cols) - (cols - 1) / 2) * spacing : 0;
       const tx = clamp(x + ox, -HALF + 5, HALF - 5), tz = clamp(z + oz, -HALF + 5, HALF - 5);
-      e.landed = false;
+      e.landed = false; e.onDeck = false;
       e.order = { type, x: tx, z: tz };
       if (!this._routeTo(e, tx, tz)) { e.order = null; failed++; }
     });
@@ -365,12 +403,118 @@ export class Match extends EventTarget {
     return { ok: failed < units.length || !units.length };
   }
 
-  orderAttackMove(ids, x, z) { return this.orderMove(ids, x, z, 'amove'); }
+  // Attack an area. Units that can only strike with missiles (launchers,
+  // submarines when picked) fire at the spot; the rest fight their way there.
+  orderAttackMove(ids, x, z, weapon = null) {
+    const point = { x, z };
+    const movers = [];
+    let strikes = 0;
+    for (const e of this._units(ids)) {
+      const ab = this._pickStrike(e, null, point, weapon);
+      if (ab) { this._orderStrike(e, ab, null, point, weapon === ab.id); strikes++; } else movers.push(e.id);
+    }
+    const r = movers.length ? this.orderMove(movers, x, z, 'amove') : { ok: true };
+    return { ...r, ok: r.ok || strikes > 0, strikes };
+  }
+
+  // Strike abilities this unit could use on a target or spot (torpedoes only at sea).
+  strikeAbilities(e, target = null, point = null) {
+    const atSea = target ? target.domain === 'sea' : point ? this.world.isSea(point.x, point.z) : false;
+    const list = (e.abilities || []).filter((a) => STRIKE_ABILITIES.includes(a.id) && !a.locked && (a.id !== 'torpedo' || atSea));
+    return list.sort((a, b) => STRIKE_ABILITIES.indexOf(a.id) - STRIKE_ABILITIES.indexOf(b.id));
+  }
+
+  // The strike ability to use instead of guns, or null to use guns.
+  // weapon: null (automatic), 'guns', or an ability id the player picked.
+  _pickStrike(e, target, point, weapon) {
+    const list = this.strikeAbilities(e, target, point);
+    if (weapon && weapon !== 'guns') { const ab = list.find((a) => a.id === weapon); if (ab) return ab; }
+    const guns = target ? e.weapons.some((w) => w.targets.includes(targetLetter(target))) : e.weapons.length > 0;
+    if (guns) return null;
+    return list.find((a) => a.id !== 'nuclear') || null;
+  }
+
+  _orderStrike(e, ab, target, point, full) {
+    e.order = {
+      type: 'strike', abilityId: ab.id, targetId: target?.id ?? null, x: target ? target.x : point.x, z: target ? target.z : point.z,
+      lx: target ? target.x : point.x, lz: target ? target.z : point.z, salvo: full && ab.salvo ? ab.salvo : 1,
+    };
+    e.landed = false; e.onDeck = false;
+    e.path = null; e.chase = null; e.repath = 0; e.waitNote = 0;
+  }
 
   orderPatrol(ids, x, z) {
     const r = this.orderMove(ids, x, z, 'patrol');
     for (const e of this._units(ids)) if (e.order?.type === 'patrol') Object.assign(e.order, { ax: e.x, az: e.z, bx: e.order.x, bz: e.order.z, leg: 1 });
     return r;
+  }
+
+  // Full attack: every unit with guns attacks the target (or the area), and
+  // every launcher, submarine and missile base fires its default missile at it.
+  fullAttack(index, x, z, targetId = null) {
+    const p = this.players[index];
+    if (!p?.alive) return { ok: false };
+    let t = targetId != null ? this.entities.get(targetId) : null;
+    if (t && (t.owner === index || !this.isVisibleTo(p, t))) t = null;
+    const point = t ? { x: t.x, z: t.z } : { x, z };
+    const fighters = [];
+    let launched = 0, striking = 0;
+    for (const e of [...this.entities.values()]) {
+      if (e.owner !== index || e.carrier || e.drop || e.def.builder) continue;
+      if (e.kind === 'building' && !e.constructed) continue;
+      if (e.kind === 'unit' && e.weapons.length) { fighters.push(e.id); continue; }
+      const ab = this.strikeAbilities(e, t, point).find((a) => a.id !== 'nuclear');
+      if (!ab) continue;
+      const d = Math.hypot(point.x - e.x, point.z - e.z);
+      if (d <= ab.range && ab.cd <= 0 && !(ab.surfaced && e.dived)) {
+        const r = this.useAbility(e.id, ab.id, { x: point.x + (this.rng.next() - 0.5) * 6, z: point.z + (this.rng.next() - 0.5) * 6 });
+        if (r.ok) launched++;
+      } else if (e.kind === 'unit') { this._orderStrike(e, ab, t, point, false); striking++; }
+    }
+    if (fighters.length) {
+      if (t) this.orderAttack(fighters, t.id); else this.orderAttackMove(fighters, point.x, point.z);
+    }
+    const parts = [];
+    if (fighters.length) parts.push(`${fighters.length} unit${fighters.length > 1 ? 's' : ''} attacking`);
+    if (launched) parts.push(`${launched} missile${launched > 1 ? 's' : ''} launched`);
+    if (striking) parts.push(`${striking} launcher${striking > 1 ? 's' : ''} moving into range`);
+    this._notify(index, parts.length ? `Full attack: ${parts.join(', ')}` : 'Full attack: nothing can reach that target', parts.length ? 'good' : 'warn', 'full-attack');
+    return { ok: true, fighters: fighters.length, launched, striking };
+  }
+
+  // Aircraft fly back to the nearest airbase or carrier with room, and stay
+  // parked there (saving fuel) until given a new order.
+  recallAir(index, ids = []) {
+    const own = (e) => e && e.owner === index && e.domain === 'air' && e.kind === 'unit' && !e.carrier && !e.drop;
+    const list = ids?.length ? ids.map((id) => this.entities.get(id)).filter(own) : [...this.entities.values()].filter(own);
+    let n = 0, none = 0;
+    for (const e of list) {
+      e.resume = null;
+      if (e.landed) { if (e.order) e.order.stay = true; n++; continue; }
+      const base = this._nearestAirbase(e);
+      if (!base) { none++; continue; }
+      e.order = { type: 'rtb', baseId: base.id, stay: true };
+      e.path = null; e.targetId = null;
+      n++;
+    }
+    if (list.length) this._notify(index, n ? `${n} aircraft returning to base${none ? `, ${none} with nowhere to land` : ''}` : 'No airbase or carrier with room', n ? 'info' : 'warn', 'recall');
+    return { ok: n > 0 || !list.length, n };
+  }
+
+  // An airbase or carrier about to be lost: every aircraft on it takes off.
+  _scramble(base) {
+    let n = 0;
+    for (const e of this.entities.values()) {
+      if (e.domain !== 'air' || e.owner !== base.owner || e.order?.type !== 'rtb' || e.order.baseId !== base.id) continue;
+      e.landed = false; e.onDeck = false;
+      if (e.homeId === base.id) e.homeId = null;
+      const other = this._nearestAirbase(e, base.id);
+      const ang = this.rng.next() * Math.PI * 2;
+      if (other) e.order = { type: 'rtb', baseId: other.id };
+      else { e.order = { type: 'move', x: clamp(base.x + Math.cos(ang) * 60, -HALF + 8, HALF - 8), z: clamp(base.z + Math.sin(ang) * 60, -HALF + 8, HALF - 8) }; e.path = [{ x: e.order.x, z: e.order.z }]; }
+      n++;
+    }
+    if (n) this._notify(base.owner, `${base.def.name} badly damaged: ${n} aircraft scrambled`, 'alert', `scramble-${base.id}`, base, 10);
   }
 
   _routeTo(e, x, z) {
@@ -380,11 +524,14 @@ export class Match extends EventTarget {
     return !!e.path;
   }
 
-  orderAttack(ids, targetId) {
+  orderAttack(ids, targetId, weapon = null) {
     const t = this.entities.get(targetId);
     if (!t) return { ok: false };
     for (const e of this._units(ids)) {
       if (e.owner === t.owner) continue;
+      // missiles when the guns can't hit it (or the player picked them)
+      const ab = this._pickStrike(e, t, null, weapon);
+      if (ab) { this._orderStrike(e, ab, t, null, weapon === ab.id); continue; }
       if (!e.weapons.length) { this.orderMove([e.id], t.x, t.z); continue; }
       if (!e.weapons.some((w) => w.targets.includes(targetLetter(t)))) {
         // Can't hit this type: advance on its position and fight what's there.
@@ -393,7 +540,7 @@ export class Match extends EventTarget {
         continue;
       }
       e.order = { type: 'attack', targetId, lx: t.x, lz: t.z, x: t.x, z: t.z };
-      e.landed = false;
+      e.landed = false; e.onDeck = false;
       e.path = null;
       e.repath = 0;
     }
@@ -508,11 +655,36 @@ export class Match extends EventTarget {
     if (!def || !this.canProduce(b, defId)) return { ok: false, reason: 'This site cannot build that' };
     if (b.kind === 'building' && !b.constructed) return { ok: false, reason: 'Still under construction' };
     if (b.queue.length >= 5) return { ok: false, reason: 'Queue is full' };
+    const limit = this.unitLimit(b, defId);
+    if (limit) return { ok: false, reason: limit };
     const cost = this.unitCost(b.owner, defId);
     if (!this.canAfford(p, cost)) return { ok: false, reason: `Not enough ${this.missing(p, cost)}` };
     this.pay(p, cost);
     b.queue.push({ defId, t: 0, total: def.build, cost });
     return { ok: true };
+  }
+
+  // Why this unit can't be ordered here, or null: one-per-nation units and full carrier decks.
+  unitLimit(b, defId) {
+    const def = UNITS[defId];
+    if (def.unique) {
+      for (const e of this.entities.values()) {
+        if (e.owner !== b.owner) continue;
+        if (e.defId === defId || e.queue?.some((q) => q.defId === defId)) return `Only one ${def.name.toLowerCase()} per nation`;
+      }
+    }
+    if (b.kind === 'unit' && b.def.airCap && def.domain === 'air') {
+      const n = this.airOnBoard(b) + b.queue.filter((q) => UNITS[q.defId]?.domain === 'air').length;
+      if (n >= b.def.airCap) return `${b.def.name} is full (${b.def.airCap} aircraft)`;
+    }
+    return null;
+  }
+
+  // Aircraft based on a carrier: on deck, or flying from it and due back.
+  airOnBoard(c) {
+    let n = 0;
+    for (const e of this.entities.values()) if (e.domain === 'air' && e.owner === c.owner && e.homeId === c.id) n++;
+    return n;
   }
 
   queueResearch(buildingId, rid) {
@@ -562,6 +734,8 @@ export class Match extends EventTarget {
     return e?.abilities?.find((a) => a.id === abilityId) || null;
   }
 
+  // point: one target, or for salvo abilities a list of up to `salvo` targets
+  // (the same spot may appear more than once). Each missile is paid for.
   useAbility(entityId, abilityId, point) {
     const e = this.entities.get(entityId);
     if (!e) return { ok: false };
@@ -569,67 +743,90 @@ export class Match extends EventTarget {
     const p = this.players[e.owner];
     if (!ab || ab.locked) return { ok: false, reason: 'Not available' };
     if (e.kind === 'building' && !e.constructed) return { ok: false, reason: 'Still under construction' };
-    if (ab.cd > 0) return { ok: false, reason: `Ready in ${Math.ceil(ab.cd)}s` };
-    if (!this.canAfford(p, ab.cost)) return { ok: false, reason: `Not enough ${this.missing(p, ab.cost)}` };
+    if (ab.cd > 0) return { ok: false, reason: `Ready in ${fmtTime(ab.cd)}` };
+    if (e.salvoQ?.length) return { ok: false, reason: 'Still firing the last salvo' };
+    let pts = (Array.isArray(point) ? point : point ? [point] : []).filter((q) => q && Number.isFinite(q.x) && Number.isFinite(q.z));
+    pts = pts.slice(0, ab.salvo || 1).map((q) => ({ x: q.x, z: q.z }));
+    const n = ab.salvo ? Math.max(1, pts.length) : 1;
+    const cost = n > 1 ? scaleCost(ab.cost, n) : ab.cost;
+    if (!this.canAfford(p, cost)) return { ok: false, reason: `Not enough ${this.missing(p, cost)}` };
     if (ab.surfaced && e.dived) return { ok: false, reason: 'Surface first to launch missiles' };
     if (ab.targeted) {
-      if (!point) return { ok: false, reason: 'Pick a target' };
-      if (Math.hypot(point.x - e.x, point.z - e.z) > ab.range) return { ok: false, reason: 'Out of range' };
-      if (ab.land && !this.world.isLand(point.x, point.z)) {
-        const near = this.world.nearestPassable(point.x, point.z, 'ground', 8);
-        if (!near) return { ok: false, reason: 'Pick a spot on land' };
-        point = near;
+      if (!pts.length) return { ok: false, reason: 'Pick a target' };
+      for (let i = 0; i < pts.length; i++) {
+        const q = pts[i];
+        if (Math.hypot(q.x - e.x, q.z - e.z) > ab.range) return { ok: false, reason: 'Out of range' };
+        if (ab.land && !this.world.isLand(q.x, q.z)) {
+          const near = this.world.nearestPassable(q.x, q.z, 'ground', 8);
+          if (!near) return { ok: false, reason: 'Pick a spot on land' };
+          pts[i] = near;
+        }
+        if (ab.sea && !this.world.isSea(q.x, q.z)) return { ok: false, reason: 'Torpedoes need a target at sea' };
       }
-      if (ab.sea && !this.world.isSea(point.x, point.z)) return { ok: false, reason: 'Torpedoes need a target at sea' };
     }
     if (ab.id === 'unload' && !e.cargo.length) return { ok: false, reason: 'No troops on board' };
-    this.pay(p, ab.cost);
+    if (ab.id === 'hack' && p.hack) return { ok: false, reason: 'Answer the open hack question first' };
+    if (ab.id === 'hack' && !this.players.some((q) => q.alive && q !== p)) return { ok: false, reason: 'No rival to hack' };
+    this.pay(p, cost);
     ab.cd = ab.cooldown || 0;
+    if (ab.salvo) {
+      // the first missile now, the rest one after another
+      const first = this._launchOne(e, ab, pts[0]);
+      e.salvoQ = pts.slice(1).map((q) => ({ ab: ab.id, x: q.x, z: q.z }));
+      e.salvoT = ab.interval || 0.2;
+      if (n > 1) this._notify(e.owner, `${ab.name}: ${n} missiles away`, 'info', `salvo-${e.id}`);
+      return { ok: true, projectile: first, salvo: n };
+    }
+    return this._abilityAction(e, ab, pts[0], p);
+  }
+
+  // One missile of a launch or salvo.
+  _launchOne(e, ab, point) {
+    const p = this.players[e.owner];
+    const id = ab.id;
+    const ground = new THREE.Vector3(point.x, Math.max(0, this.world.height(point.x, point.z)), point.z);
     const from = new THREE.Vector3(e.x, e.y + 3, e.z);
-    const ground = (pt) => new THREE.Vector3(pt.x, Math.max(0, this.world.height(pt.x, pt.z)), pt.z);
+    if (e.domain === 'sea' && (ab.underwater || id === 'slbm' || id === 'bm_salvo')) from.y = 0;
+    p.stats.launched++;
+    if (id === 'cruise' || id === 'tomahawk') {
+      from.y = e.domain === 'sea' ? 3 : 1;
+      return this.spawnProjectile({ kind: 'cruise', owner: e.owner, from, to: ground, dmg: ab.dmg * e.dmgMult, splash: ab.splash, sourceId: e.id });
+    }
+    if (id === 'hpm') return this.spawnProjectile({ kind: 'hpm', owner: e.owner, from, to: ground, dmg: ab.dmg * e.dmgMult, splash: ab.splash, sourceId: e.id });
+    if (id === 'torpedo') {
+      let target = null, bd = 30 * 30;
+      for (const t of this.entities.values()) {
+        if (t.owner === e.owner || t.domain !== 'sea' || !this.isVisibleTo(p, t)) continue;
+        const d = (t.x - point.x) ** 2 + (t.z - point.z) ** 2;
+        if (d < bd) { bd = d; target = t; }
+      }
+      return this.spawnProjectile({
+        kind: 'torpedo', owner: e.owner, from: new THREE.Vector3(e.x, -0.6, e.z), to: new THREE.Vector3(point.x, -0.6, point.z),
+        targetId: target?.id ?? null, dmg: ab.dmg * e.dmgMult, splash: ab.splash, sourceId: e.id, heavy: true,
+      });
+    }
+    // ballistic family: conventional, submarine-launched, MIRV and nuclear
+    const nuclear = !!ab.nuke;
+    const pr = this.spawnProjectile({
+      kind: id === 'mirv' ? 'mirv' : 'ballistic', owner: e.owner, from, to: ground,
+      dmg: ab.dmg * (nuclear ? 1 : e.dmgMult), splash: ab.splash, nuclear, sourceId: e.id, warheads: ab.warheads, spread: ab.spread,
+    });
+    if (nuclear) {
+      p.outrage += ab.stabilityHit || 25;
+      for (const o of this.players) if (o !== p) o.outrage += 8;
+      this._notifyAll(`${p.nation.name} launched a nuclear missile`, 'alert');
+      this._evacuate(e.owner, point, ab.splash);
+    } else if (!ab.salvo) this._notify(e.owner, id === 'mirv' ? 'MIRV missile launched: 6 warheads' : 'Ballistic missile launched', 'info');
+    return pr;
+  }
+
+  _abilityAction(e, ab, point, p) {
     switch (ab.id) {
-      case 'ballistic':
-      case 'slbm':
-      case 'nuclear':
-      case 'mirv': {
-        if (ab.id === 'slbm') from.y = 0;
-        const pr = this.spawnProjectile({
-          kind: ab.id === 'mirv' ? 'mirv' : 'ballistic', owner: e.owner, from, to: ground(point),
-          dmg: ab.dmg * (ab.id === 'nuclear' ? 1 : e.dmgMult), splash: ab.splash, nuclear: ab.id === 'nuclear', sourceId: e.id,
-          warheads: ab.warheads, spread: ab.spread,
-        });
-        p.stats.launched++;
-        if (ab.id === 'nuclear') {
-          p.outrage += ab.stabilityHit;
-          for (const o of this.players) if (o !== p) o.outrage += 8;
-          this._notifyAll(`${p.nation.name} launched a nuclear missile`, 'alert');
-          this._evacuate(e.owner, point, ab.splash);
-        } else this._notify(e.owner, ab.id === 'mirv' ? 'MIRV missile launched: 6 warheads' : 'Ballistic missile launched', 'info');
-        return { ok: true, projectile: pr };
-      }
-      case 'cruise': {
-        const pr = this.spawnProjectile({
-          kind: 'cruise', owner: e.owner, from: new THREE.Vector3(e.x, 1, e.z), to: ground(point),
-          dmg: ab.dmg * e.dmgMult, splash: ab.splash, sourceId: e.id,
-        });
-        return { ok: true, projectile: pr };
-      }
-      case 'torpedo': {
-        let target = null, bd = 30 * 30;
-        for (const t of this.entities.values()) {
-          if (t.owner === e.owner || t.domain !== 'sea' || !this.isVisibleTo(p, t)) continue;
-          const d = (t.x - point.x) ** 2 + (t.z - point.z) ** 2;
-          if (d < bd) { bd = d; target = t; }
-        }
-        const pr = this.spawnProjectile({
-          kind: 'torpedo', owner: e.owner, from: new THREE.Vector3(e.x, -0.6, e.z), to: new THREE.Vector3(point.x, -0.6, point.z),
-          targetId: target?.id ?? null, dmg: ab.dmg * e.dmgMult, splash: ab.splash, sourceId: e.id, heavy: true,
-        });
-        return { ok: true, projectile: pr };
-      }
+      case 'ballistic': case 'slbm': case 'nuclear': case 'mirv': case 'cruise': case 'tomahawk': case 'hpm': case 'torpedo': case 'bm_salvo':
+        return { ok: true, projectile: this._launchOne(e, ab, point) };
       case 'dive':
         e.dived = !e.dived;
-        e.stealth = e.dived ? 0.1 : (e.def.stealth ?? 1);
+        e.stealth = e.dived ? (e.def.stealth ?? 1) * 0.3 : (e.def.stealth ?? 1);
         this._notify(e.owner, e.dived ? `${e.def.name} dived: running silent` : `${e.def.name} surfaced`, 'info', 'dive');
         return { ok: true };
       case 'slbm_refit': {
@@ -659,9 +856,69 @@ export class Match extends EventTarget {
         if (!this._routeTo(e, shore.x, shore.z)) { e.order = null; return { ok: false, reason: "The ship can't reach that shore" }; }
         return { ok: true };
       }
+      case 'hack': return this._startHack(p);
     }
     return { ok: true };
   }
+
+  // Salvo missiles still to fire, one every `interval` seconds.
+  _updateSalvo(e, dt) {
+    e.salvoT -= dt;
+    if (e.salvoT > 0) return;
+    const s = e.salvoQ.shift();
+    const ab = this.abilityFor(e, s.ab);
+    if (ab && !(e.kind === 'unit' && e.dived && ab.surfaced)) this._launchOne(e, ab, s);
+    e.salvoT = ab?.interval || 0.2;
+    if (!e.salvoQ.length) e.salvoQ = null;
+  }
+
+  // ---- university hack: answer a question about a rival correctly to cut
+  // their power plants and blind their air defence for a minute.
+  _startHack(p) {
+    const rivals = this.players.filter((q) => q.alive && q !== p);
+    const t = rivals[Math.floor(this.rng.next() * rivals.length)];
+    const subjects = [
+      ['airbases', (e) => e.defId === 'airbase'], ['power plants', (e) => e.defId === 'power_plant'], ['army bases', (e) => e.defId === 'army_base'],
+      ['war factories', (e) => e.defId === 'factory'], ['radar stations', (e) => e.defId === 'radar'], ['SAM batteries', (e) => e.defId === 'sam_site'],
+      ['tanks', (e) => e.defId === 'tank'], ['fighter jets', (e) => e.defId === 'fighter'], ['warships', (e) => e.kind === 'unit' && e.domain === 'sea'],
+      ['aircraft', (e) => e.kind === 'unit' && e.domain === 'air'], ['builders', (e) => e.defId === 'builder'], ['soldier squads', (e) => e.defId === 'soldiers'],
+      ['farms and waterworks', (e) => e.defId === 'farm_water'], ['mines', (e) => e.defId === 'mine'], ['houses', (e) => e.defId === 'house'],
+    ];
+    const [label, test] = subjects[Math.floor(this.rng.next() * subjects.length)];
+    let answer = 0;
+    for (const e of this.entities.values()) if (e.owner === t.index && !e.carrier && (e.kind === 'unit' || e.constructed) && test(e)) answer++;
+    const opts = new Set([answer]);
+    while (opts.size < 3) {
+      const v = answer + Math.round((this.rng.next() - 0.5) * 6);
+      if (v >= 0 && v !== answer) opts.add(v);
+    }
+    const options = [...opts].sort((a, b) => a - b);
+    p.hack = { target: t.index, q: `How many ${label} does ${t.nation.name} have right now?`, options, answer, until: this.time + 30 };
+    this._notify(p.index, `Hackers are in ${t.nation.name}'s network: answer the question`, 'info', 'hack');
+    this.dispatchEvent(new CustomEvent('hack', { detail: { owner: p.index } }));
+    return { ok: true, hack: true };
+  }
+
+  hackAnswer(index, choice) {
+    const p = this.players[index];
+    const h = p?.hack;
+    if (!h) return { ok: false, reason: 'No hack in progress' };
+    p.hack = null;
+    const t = this.players[h.target];
+    if (this.time > h.until) { this._notify(index, 'The hack timed out', 'warn', 'hack-fail'); return { ok: false, reason: 'Too late: the connection closed' }; }
+    if (+choice !== h.answer || !t?.alive) {
+      this._notify(index, `Wrong answer (it was ${h.answer}). The hack failed`, 'warn', 'hack-fail');
+      if (t) this._notify(t.index, 'Cyber attack on our grid blocked', 'info', 'hack-blocked');
+      return { ok: true, success: false, answer: h.answer };
+    }
+    t.hackedUntil = this.time + 60;
+    this._notify(index, `Hack succeeded: ${t.nation.name}'s power plants are down and their air defence is blind for 1 minute`, 'good', 'hack-ok');
+    this._notify(t.index, 'Cyber attack! Our power plants are down and air defence is blind for 1 minute', 'alert', 'hacked');
+    for (const e of this.entities.values()) if (e.owner === t.index && e.kind === 'building' && e.constructed) this._economyTick(t, 0);
+    return { ok: true, success: true };
+  }
+
+  isHacked(index) { return (this.players[index]?.hackedUntil || 0) > this.time; }
 
   // Our own units leave the blast zone of our nuclear strike.
   _evacuate(owner, point, radius) {
@@ -725,13 +982,14 @@ export class Match extends EventTarget {
       interceptable: spec.interceptable || null, interceptor: !!spec.interceptor, camera: !!spec.camera,
       seenBy: new Set([owner]), track: new Map([[owner, 2]]), vy: 0,
       jx: (Math.random() - 0.5) * 40, jz: (Math.random() - 0.5) * 40,
-      name: nuclear ? 'Nuclear missile' : { ballistic: 'Ballistic missile', mirv: 'MIRV missile', warhead: 'Warhead', cruise: 'Cruise missile', sam: 'SAM', abm: 'ABM interceptor', torpedo: heavy ? 'Heavy torpedo' : 'Torpedo', bomb: 'Bomb', rocket: 'Rocket', missile: 'Missile', shell: 'Shell' }[kind],
+      name: nuclear ? 'Nuclear missile' : { ballistic: 'Ballistic missile', mirv: 'MIRV missile', warhead: 'Warhead', cruise: 'Cruise missile', hpm: 'HPM hypersonic missile', sam: 'SAM', abm: 'ABM interceptor', torpedo: heavy ? 'Heavy torpedo' : 'Torpedo', bomb: 'Bomb', rocket: 'Rocket', missile: 'Missile', shell: 'Shell' }[kind],
     };
     if (id != null) nextId = Math.max(nextId, id + 1);
-    if (['missile', 'ballistic', 'mirv', 'cruise', 'sam', 'abm', 'rocket', 'warhead'].includes(kind)) {
+    if (['missile', 'ballistic', 'mirv', 'cruise', 'sam', 'abm', 'rocket', 'warhead', 'hpm'].includes(kind)) {
       pr.trail = this.effects.trail(obj, kind, nuclear);
     }
-    if (['ballistic', 'mirv', 'cruise', 'sam', 'abm', 'missile', 'rocket'].includes(kind)) this.effects.launch(from, kind, nuclear);
+    if (['ballistic', 'mirv', 'cruise', 'sam', 'abm', 'missile', 'rocket', 'hpm'].includes(kind)) this.effects.launch(from, kind, nuclear);
+    if (kind === 'hpm') { pr.weave = (this.rng.next() - 0.5) * 2; pr.wfreq = 2.5 + this.rng.next() * 1.5; }
     if (kind === 'bomb') this.effects._fx('bomb', from.x, from.y, from.z, 1);
     this.projectiles.push(pr);
     if (pr.interceptable) this._trackProjectile(pr);
@@ -785,6 +1043,16 @@ export class Match extends EventTarget {
         if (d.length() > 0.5) pr.pos.add(d.normalize().multiplyScalar(Math.min(d.length(), pr.speed * 0.6 * dt)));
         pr.pos.y += pr.vy * dt;
         if (pr.pos.y <= Math.max(0, this.world.height(pr.pos.x, pr.pos.z))) { this._impact(pr); continue; }
+      } else if (spec.hpm) {
+        // boost, then a weaving glide, then a steep dive onto the target
+        pr.t += dt / pr.T;
+        const t = Math.min(1, pr.t);
+        pr.pos.lerpVectors(pr.from, pr.to, t);
+        pr.pos.y += 4 * pr.arcH * t * (1 - t);
+        const dx = pr.to.x - pr.from.x, dz = pr.to.z - pr.from.z, len = Math.hypot(dx, dz) || 1;
+        const sway = Math.sin(t * Math.PI) * Math.min(16, len * 0.05) * Math.sin(t * Math.PI * pr.wfreq + pr.weave * 3);
+        pr.pos.x += (-dz / len) * sway; pr.pos.z += (dx / len) * sway;
+        if (pr.t >= 1) { pr.pos.copy(pr.to); this._impact(pr); continue; }
       } else {
         pr.t += dt / pr.T;
         const t = Math.min(1, pr.t);
@@ -880,15 +1148,29 @@ export class Match extends EventTarget {
         if (d < reach) this.damage(t, pr.dmg * (1 - 0.55 * (d / reach)), pr.owner, true);
         else if (d < reach * 1.6) this.damage(t, pr.dmg * 0.08, pr.owner, true);
       }
+      // the shockwave swats aircraft out of the sky well beyond the fireball
+      for (const t of [...this.entities.values()]) {
+        if (t.dead || t.carrier || t.domain !== 'air' || t.landed) continue;
+        const d = Math.hypot(t.x - p.x, t.z - p.z);
+        const reach = pr.splash * 2.8;
+        if (d < pr.splash * 1.7) this.damage(t, t.maxHp * 2, pr.owner, true);
+        else if (d < reach) this.damage(t, t.maxHp * 0.55 * (1 - d / reach) + 20, pr.owner, true);
+      }
       this.effects.nuke(p.x, Math.max(0, p.y), p.z, pr.splash);
       this._heat(p.x, p.z, 4000, pr.owner, null);
+      this.radZones.push({ x: p.x, z: p.z, r: pr.splash * 1.3, until: this.time + 10, owner: pr.owner });
       return;
     }
+    const heavy = TRACKED.has(pr.kind) || pr.kind === 'hpm';
     if (pr.splash) {
       for (const t of [...this.entities.values()]) {
-        if (t.dead || t.domain === 'air' || t.carrier) continue;
-        if (t.owner === pr.owner) continue;
+        if (t.dead || t.carrier || t.owner === pr.owner) continue;
         const d = Math.hypot(t.x - p.x, t.z - p.z);
+        if (t.domain === 'air') {
+          // heavy warheads rattle and damage low aircraft in the blast
+          if (heavy && !t.landed && d < pr.splash * 1.5) this.damage(t, pr.dmg * 0.25 * (1 - d / (pr.splash * 1.5)), pr.owner);
+          continue;
+        }
         const reach = pr.splash + (t.radius || 2) * 0.6;
         if (d < reach) this.damage(t, pr.dmg * (1 - 0.6 * (d / reach)), pr.owner);
       }
@@ -899,6 +1181,27 @@ export class Match extends EventTarget {
     const size = clamp(1.5 + pr.dmg / 70, 1.5, 12);
     if (p.y < 0.6 && this.world.height(p.x, p.z) < 0) this.effects.splash(p.x, p.z, size);
     else this.effects.explosion(p.x, Math.max(0.5, p.y), p.z, size);
+    if (heavy && pr.splash) this.effects.quake(p.x, p.z, clamp(pr.dmg / 1500, 0.15, 0.45), pr.splash * 2.5);
+  }
+
+  // Visual jolt for aircraft caught in a blast wave (gameplay damage is in _impact).
+  _shockwave(x, z, r, strength) {
+    for (const e of this.entities.values()) {
+      if (e.domain !== 'air' || e.landed || e.carrier) continue;
+      const d = Math.hypot(e.x - x, e.z - z);
+      if (d < r) e.rattle = Math.max(e.rattle || 0, 0.6 + 2 * strength * (1 - d / r));
+    }
+  }
+
+  // Radiation after a nuclear blast: units left in the zone keep taking damage for 10 s.
+  _radiationTick() {
+    this.radZones = this.radZones.filter((z) => z.until > this.time);
+    for (const zn of this.radZones) {
+      for (const t of [...this.entities.values()]) {
+        if (t.dead || t.kind !== 'unit' || t.carrier || (t.domain === 'air' && !t.landed && t.y > 20)) continue;
+        if (Math.hypot(t.x - zn.x, t.z - zn.z) < zn.r) this.damage(t, t.maxHp * 0.04 + 6, zn.owner, true);
+      }
+    }
   }
 
   // ------------------------------------------------------- combat
@@ -910,6 +1213,7 @@ export class Match extends EventTarget {
     t.lastHit = this.time;
     this._heat(t.x, t.z, dealt, by, t.owner);
     if (!nuclear || t.owner !== by) this._notify(t.owner, t.kind === 'building' ? `${t.def.name} under attack` : 'Our forces are under attack', 'warn', `attacked-${t.kind}`, t, 8);
+    if (t.def.airbase && !t.scrambled && t.hp < t.maxHp * 0.2) { t.scrambled = true; this._scramble(t); }
     if (t.hp <= 0) { this.kill(t, by); return; }
     if (t.kind === 'building' && t.constructed) this._callRepair(t);
   }
@@ -938,12 +1242,23 @@ export class Match extends EventTarget {
     const size = e.kind === 'building' ? 8 : e.domain === 'sea' ? 6 : 3.5;
     if (e.domain === 'sea' && e.kind === 'unit') this.effects.sink(e.x, e.z, size);
     else this.effects.explosion(e.x, e.y + 1, e.z, size);
+    // what is left: a sinking hull, a falling aircraft, a burning wreck or ruin
+    if (!e.carrier && !e.onDeck) {
+      const air = e.domain === 'air' && !e.landed;
+      const kind = e.kind === 'building' ? 'collapse' : e.domain === 'sea' ? 'sink' : air ? 'fall' : 'burn';
+      const y = e.landed ? Math.max(0, this.world.height(e.x, e.z)) + 2 : e.y;
+      this.effects.wreck(kind, e.x, y, e.z, e.heading, e.bank || 0, kind === 'collapse' ? e.radius : e.radius * 0.6, e.defId, e.owner, air ? e.speed : 0);
+    }
     if (e.cargo) for (const id of e.cargo) { const c = this.entities.get(id); if (c) this.kill(c, by); }
     this._remove(e);
     if (by != null && this.players[by] && by !== e.owner) this.players[by].stats.kills++;
     const owner = this.players[e.owner];
     owner.stats.lost++;
     owner.weariness += e.kind === 'building' ? 4 : 1.5;
+    if (e.def.homes && e.constructed) {
+      owner.frustration = Math.min(100, owner.frustration + (e.def.housing >= 100 ? 30 : 10));
+      this._notify(e.owner, `${e.def.name} destroyed: the people are frustrated. Morale and new units suffer`, 'alert', 'homes-lost', e, 10);
+    }
     this.dispatchEvent(new CustomEvent('death', { detail: e }));
     if (e.defId === 'capitol') this._eliminate(e.owner, by, 'capitol');
   }
@@ -992,18 +1307,25 @@ export class Match extends EventTarget {
     const p = this.players[e.owner];
     e.targetProjId = null;
     // interceptor weapons: incoming missiles first
+    // a hacked nation's air defence is blind: no missiles, no aircraft
+    const blind = this.isHacked(e.owner);
     const icpt = e.weapons.filter((w) => w.targets.includes('m') || w.targets.includes('b'));
     for (const w of icpt) {
       const range = this.rangeOf(e, w);
-      let best = null, bd = range * range;
-      for (const pr of this.projectiles) {
-        if (!pr.alive || pr.owner === e.owner || !pr.interceptable || !w.targets.includes(pr.interceptable) || !(pr.track.get(e.owner) >= 1)) continue;
-        if (!w.ciws && this.projectiles.some((q) => q.alive && q.targetProjId === pr.id && q.owner === e.owner)) continue; // already engaged
-        const d = (pr.pos.x - e.x) ** 2 + (pr.pos.z - e.z) ** 2 + (pr.pos.y - e.y) ** 2 * 0.3;
-        if (d < bd) { bd = d; best = pr; }
+      const cand = [];
+      if (!blind) {
+        for (const pr of this.projectiles) {
+          if (!pr.alive || pr.owner === e.owner || !pr.interceptable || !w.targets.includes(pr.interceptable) || !(pr.track.get(e.owner) >= 1)) continue;
+          if (!w.ciws && this.projectiles.some((q) => q.alive && q.targetProjId === pr.id && q.owner === e.owner)) continue; // already engaged
+          const d = (pr.pos.x - e.x) ** 2 + (pr.pos.z - e.z) ** 2 + (pr.pos.y - e.y) ** 2 * 0.3;
+          if (d < range * range) cand.push({ pr, d });
+        }
       }
-      w.pid = best ? best.id : null;
-      if (best) e.targetProjId = best.id;
+      cand.sort((a, b) => a.d - b.d);
+      w.pid = cand[0]?.pr.id ?? null;
+      // multi-target launchers (carrier SAM and ABM) engage several at once
+      w.pids = w.multi ? cand.slice(0, w.multi).map((c) => c.pr.id) : null;
+      if (w.pid) e.targetProjId = w.pid;
     }
     // ordered target
     let ordered = null;
@@ -1016,9 +1338,11 @@ export class Match extends EventTarget {
     const reach = idle ? Math.max(this.maxRange(e), e.vision * 1.2) : this.maxRange(e) * 1.05;
     let best = null, bd = reach * reach;
     const perWeapon = e.weapons.map(() => ({ t: null, d: Infinity }));
+    const multiList = e.weapons.map((w) => (w.multi ? [] : null));
     for (const t of this.entities.values()) {
       if (t.owner === e.owner || t.dead || t.carrier || !this.isVisibleTo(p, t)) continue;
       const letter = targetLetter(t);
+      if (blind && letter === 'a') continue;
       let d = dist2(e, t);
       if (t.kind === 'building') d *= 1.4; // prefer units
       let any = false;
@@ -1026,12 +1350,16 @@ export class Match extends EventTarget {
         if (!w.targets.includes(letter)) return;
         any = true;
         const r = this.rangeOf(e, w) + (t.radius || 0) * 0.5;
-        if (d < r * r * 1.4 && d < perWeapon[i].d) perWeapon[i] = { t, d };
+        if (d < r * r * 1.4) {
+          if (d < perWeapon[i].d) perWeapon[i] = { t, d };
+          multiList[i]?.push({ t, d });
+        }
       });
       if (any && d < bd) { bd = d; best = t; }
     }
     e.weapons.forEach((w, i) => {
       w.tid = ordered && w.targets.includes(targetLetter(ordered)) ? ordered.id : perWeapon[i].t?.id ?? null;
+      if (w.multi) w.tids = multiList[i].sort((a, b) => a.d - b.d).slice(0, w.multi).map((x) => x.t.id);
     });
     e.targetId = ordered ? ordered.id : best ? best.id : null;
   }
@@ -1044,29 +1372,41 @@ export class Match extends EventTarget {
     w.cd -= dt;
     if (w.cd > 0) return;
     if (e.dived && w.kind !== 'torpedo') return;
+    if (w.multi && ((w.pids?.length || 0) + (w.tids?.length || 0)) > 1) {
+      // several targets at once: missiles first, then aircraft, up to `multi`
+      const list = [...(w.pids || []).map((pid) => ({ pid })), ...(w.tids || []).map((tid) => ({ tid }))].slice(0, w.multi);
+      let fired = 0;
+      for (const t of list) if (this._shoot(e, w, t.pid || null, t.tid || null)) fired++;
+      if (fired) w.cd = 1 / w.rof;
+      return;
+    }
+    if (this._shoot(e, w, w.pid, w.tid)) w.cd = Math.max(w.cd, 1 / w.rof);
+  }
+
+  // One shot (or salvo) of a weapon at a missile or an entity. True if fired.
+  _shoot(e, w, pid, tid) {
     const p = this.players[e.owner];
     let tp = null, tEnt = null, tProj = null;
-    if (w.pid) {
-      tProj = this.projectiles.find((q) => q.id === w.pid && q.alive);
+    if (pid) {
+      tProj = this.projectiles.find((q) => q.id === pid && q.alive);
       if (tProj) tp = tProj.pos;
     }
-    if (!tp && w.tid) {
-      tEnt = this.entities.get(w.tid);
+    if (!tp && tid) {
+      tEnt = this.entities.get(tid);
       if (tEnt && !tEnt.dead && !tEnt.carrier) tp = new THREE.Vector3(tEnt.x, (tEnt.landed ? Math.max(0, this.world.height(tEnt.x, tEnt.z)) + 2 : tEnt.y) + 1, tEnt.z);
       else tEnt = null;
     }
-    if (!tp) return;
+    if (!tp) return false;
     const range = this.rangeOf(e, w);
     const horiz = Math.hypot(tp.x - e.x, tp.z - e.z);
-    if (horiz > range + (tEnt?.radius || 0) * 0.5 || (w.minRange && horiz < w.minRange)) return;
+    if (horiz > range + (tEnt?.radius || 0) * 0.5 || (w.minRange && horiz < w.minRange)) return false;
     e.aim = tp;
     if (!this.canAfford(p, w.shotCost)) {
       w.cd = 1.5;
       this._notify(e.owner, 'Treasury empty: weapons are holding fire', 'warn', 'ammo', null, 12);
-      return;
+      return false;
     }
     this.pay(p, w.shotCost);
-    w.cd = 1 / w.rof;
     const spec = PROJECTILES[w.kind];
     const muzzle = new THREE.Vector3(e.x, e.y + (e.domain === 'air' ? 0 : e.domain === 'sea' ? 2.5 : 1.8), e.z);
     const dmg = this.dmgOf(e, w);
@@ -1083,15 +1423,15 @@ export class Match extends EventTarget {
           if (w.ciws) this._notify(e.owner, `${e.def.name} shot down a ${tProj.name.toLowerCase()}`, 'good', 'ciws');
         }
       } else hitPoint.add(new THREE.Vector3((Math.random() - 0.5) * 6, Math.random() * 2, (Math.random() - 0.5) * 6));
-      this.effects.tracer(muzzle, hitPoint, w.kind === 'flak' ? '#ffc078' : '#ffe08a', w.kind);
-      return;
+      this.effects.tracer(muzzle, hitPoint, w.kind === 'flak' ? '#ffc078' : '#ffe08a', w.ciws ? 'ciws' : w.kind);
+      return true;
     }
     if (w.stick) {
       // a stick of bombs in a row along the flight path, centred on the target
       const dx = Math.cos(e.heading), dz = Math.sin(e.heading);
       e.stick = { left: w.stick, t: 0, dmg, splash: w.splash || 0, pts: [] };
       for (let k = 0; k < w.stick; k++) e.stick.pts.push({ x: tp.x + dx * (k - (w.stick - 1) / 2) * 7, z: tp.z + dz * (k - (w.stick - 1) / 2) * 7 });
-      return;
+      return true;
     }
     const salvo = w.salvo || 1;
     for (let i = 0; i < salvo; i++) {
@@ -1105,6 +1445,7 @@ export class Match extends EventTarget {
       });
     }
     if (w.kind === 'shell') this.effects.muzzle(muzzle, 1, 'shell');
+    return true;
   }
 
   _updateStick(e, dt) {
@@ -1133,6 +1474,8 @@ export class Match extends EventTarget {
     while (this._econTimer >= 1) {
       this._econTimer -= 1;
       for (const p of this.players) if (p.alive) this._economyTick(p, 1);
+      if (this.radZones.length) this._radiationTick();
+      for (const p of this.players) if (p.hack && this.time > p.hack.until) { p.hack = null; this._notify(p.index, 'The hack timed out', 'warn', 'hack-fail'); }
     }
     for (const e of [...this.entities.values()]) {
       if (e.dead) continue;
@@ -1161,10 +1504,12 @@ export class Match extends EventTarget {
 
   _tickAbilities(e, dt) {
     for (const a of e.abilities) if (a.cd > 0) a.cd = Math.max(0, a.cd - dt);
+    if (e.salvoQ?.length) this._updateSalvo(e, dt);
   }
 
   _updateBuilding(e, dt) {
     if (!e.constructed) return;
+    if (e.scrambled && e.hp > e.maxHp * 0.4) e.scrambled = false;
     const p = this.players[e.owner];
     this._tickAbilities(e, dt);
     if (e.queue.length) this._produce(e, dt, p);
@@ -1186,7 +1531,7 @@ export class Match extends EventTarget {
 
   _produce(e, dt, p) {
     const q = e.queue[0];
-    q.t += dt * (q.research ? 0.6 + 0.4 * p.mods.build : p.mods.build);
+    q.t += dt * (q.research ? 0.6 + 0.4 * p.mods.build : p.mods.build * (p.mods.produce ?? 1));
     if (q.t < q.total) return;
     e.queue.shift();
     if (q.research) {
@@ -1202,6 +1547,7 @@ export class Match extends EventTarget {
     else pos = this.world.nearestPassable(e.x + Math.cos(e.heading) * (e.radius + 4), e.z + Math.sin(e.heading) * (e.radius + 4), 'ground');
     if (!pos) return;
     const u = this.spawnUnit(e.owner, q.defId, pos.x, pos.z, { heading: e.heading });
+    if (e.kind === 'unit' && e.def.airCap && def.domain === 'air') u.homeId = e.id;
     if (e.rally) this.orderMove([u.id], e.rally.x, e.rally.z);
     this.dispatchEvent(new CustomEvent('produced', { detail: u }));
     this._notify(e.owner, `${def.name} ready`, 'good', 'ready', u, 5);
@@ -1258,15 +1604,19 @@ export class Match extends EventTarget {
 
   _updateFuel(e, dt, p) {
     if (e.landed) {
-      const base = this._nearestAirbase(e);
-      if (base) { e.x = base.x; e.z = base.z; }
+      const base = this.entities.get(e.order?.baseId) || this._nearestAirbase(e);
+      if (!base || base.dead) { e.landed = false; e.onDeck = false; e.order = null; return true; }
+      e.x = base.x; e.z = base.z;
       if (p.stocks.oil > 0) {
         const fast = 1 + 0.35 * p.upgrades.repair;
         e.fuel = Math.min(e.maxFuel, e.fuel + (e.maxFuel / 6) * dt * fast);
         p.stocks.oil -= 0.6 * dt;
         e.hp = Math.min(e.maxHp, e.hp + e.maxHp * 0.05 * dt * fast);
       }
-      if (e.fuel >= e.maxFuel) { e.landed = false; e.order = null; e.flares = e.maxFlares; }
+      if (e.fuel >= e.maxFuel) {
+        e.flares = e.maxFlares;
+        if (!e.order?.stay) { e.landed = false; e.onDeck = false; e.order = e.resume || null; e.resume = null; }
+      }
       return true;
     }
     e.fuel -= dt;
@@ -1278,6 +1628,8 @@ export class Match extends EventTarget {
     if (e.fuel < e.maxFuel * 0.22 && e.order?.type !== 'rtb' && e.order?.type !== 'kamikaze') {
       const base = this._nearestAirbase(e);
       if (base) {
+        // a patrol or attack run picks up again once refuelled
+        if (e.order && ['patrol', 'amove', 'move', 'attack'].includes(e.order.type)) e.resume = { ...e.order };
         e.order = { type: 'rtb', baseId: base.id };
         this._notify(e.owner, `${e.def.name} low on fuel, returning to base`, 'info', 'rtb', e, 6);
       }
@@ -1285,11 +1637,13 @@ export class Match extends EventTarget {
     return true;
   }
 
-  _nearestAirbase(e) {
+  _nearestAirbase(e, except = null) {
     let best = null, bd = Infinity;
     for (const b of this.entities.values()) {
-      if (b.owner !== e.owner || !b.def.airbase || b.carrier || (b.kind === 'building' && !b.constructed)) continue;
+      if (b.owner !== e.owner || !b.def.airbase || b.carrier || b.id === except || (b.kind === 'building' && !b.constructed)) continue;
+      if (b.hp < b.maxHp * 0.2) continue; // too damaged to land on
       if (b.kind === 'unit' && e.defId !== 'fighter' && e.defId !== 'helicopter' && e.defId !== 'drone') continue;
+      if (b.kind === 'unit' && b.def.airCap && e.homeId !== b.id && this.airOnBoard(b) >= b.def.airCap) continue;
       const d = dist2(e, b);
       if (d < bd) { bd = d; best = b; }
     }
@@ -1315,7 +1669,7 @@ export class Match extends EventTarget {
       if (dist2(e, t) > e.def.refuel.radius ** 2) continue;
       t.fuel = Math.min(t.maxFuel, t.fuel + e.def.refuel.rate * dt);
       if (t.fuel >= t.maxFuel) t.flares = t.maxFlares;
-      if (t.order?.type === 'rtb' && t.fuel > t.maxFuel * 0.5) t.order = null;
+      if (t.order?.type === 'rtb' && t.fuel > t.maxFuel * 0.5) { t.order = t.resume || null; t.resume = null; }
     }
     e.fuel = Math.max(1, e.fuel - dt * 0.2);
   }
@@ -1401,7 +1755,12 @@ export class Match extends EventTarget {
         }
         if (e.detour && !air) { e.detour = false; e.path = null; }
         if (air) { dest = { x: o.x, z: o.z }; break; }
-        if (!e.path) { if (!this._routeTo(e, o.x, o.z)) { e.order = null; break; } }
+        if (!e.path && !this._routeTo(e, o.x, o.z)) {
+          // a patrol whose end can't be reached turns round instead of stopping
+          if (o.type !== 'patrol' || (o.turns = (o.turns || 0) + 1) > 3) { e.order = null; break; }
+          this._arrived(e);
+          break;
+        }
         if (e.path.length) dest = e.path[0];
         else this._arrived(e);
         break;
@@ -1419,11 +1778,21 @@ export class Match extends EventTarget {
         dest = this._chase(e, { x: tx, z: tz }, dt);
         break;
       }
+      case 'strike': {
+        dest = this._strikeMove(e, o, p, dt);
+        break;
+      }
       case 'rtb': {
         const b = this.entities.get(o.baseId);
         if (!b || b.dead) { e.order = null; break; }
         dest = { x: b.x, z: b.z };
-        if (Math.hypot(b.x - e.x, b.z - e.z) < 8) { e.landed = true; e.order = { type: 'rtb', baseId: b.id }; return; }
+        if (Math.hypot(b.x - e.x, b.z - e.z) < 8) {
+          e.landed = true;
+          e.onDeck = b.kind === 'unit'; // parked below deck on a carrier
+          if (b.kind === 'unit') e.homeId = b.id;
+          e.order = { type: 'rtb', baseId: b.id, stay: !!o.stay };
+          return;
+        }
         break;
       }
       case 'build':
@@ -1511,11 +1880,43 @@ export class Match extends EventTarget {
         else if (o?.x != null) {
           const end = o.type === 'unload' ? { x: o.sx, z: o.sz } : { x: o.x, z: o.z };
           e.path = this.world.findPath(e, end, e.domain);
-          if (!e.path || e.blocked > 6) { this._notify(e.owner, `${e.def.name} is blocked`, 'warn', 'blocked', e, 8); e.order = null; e.path = null; e.blocked = 0; }
+          if (o.type === 'patrol' && (!e.path || e.blocked > 6)) { e.blocked = 0; this._arrived(e); }
+          else if (!e.path || e.blocked > 6) { this._notify(e.owner, `${e.def.name} is blocked`, 'warn', 'blocked', e, 8); e.order = null; e.path = null; e.blocked = 0; }
         } else e.path = null;
       }
     }
     this._settle(e);
+  }
+
+  // Strike order: close in until the target is in missile range, surface if
+  // needed, wait for the launcher to be ready, then fire.
+  _strikeMove(e, o, p, dt) {
+    const t = o.targetId ? this.entities.get(o.targetId) : null;
+    if (o.targetId && (!t || t.dead)) { e.order = null; return null; }
+    if (t && this.isVisibleTo(p, t)) { o.lx = t.x; o.lz = t.z; }
+    const tx = o.lx, tz = o.lz;
+    const ab = this.abilityFor(e, o.abilityId);
+    if (!ab || ab.locked) { e.order = null; return null; }
+    const d = Math.hypot(tx - e.x, tz - e.z);
+    if (d > ab.range * 0.95) return e.domain === 'air' ? { x: tx, z: tz } : this._chase(e, { x: tx, z: tz }, dt);
+    e.chasing = false;
+    if (ab.surfaced && e.dived) {
+      const dive = this.abilityFor(e, 'dive');
+      if (dive && dive.cd <= 0) this.useAbility(e.id, 'dive');
+      return null;
+    }
+    if (ab.cd > 0 || e.salvoQ?.length) {
+      if (this.time > (e.waitNote || 0)) { e.waitNote = this.time + 30; this._notify(e.owner, `${e.def.name} in range: ${ab.name} ready in ${fmtTime(ab.cd)}`, 'info', `reload-${e.id}`, e, 10); }
+      return null;
+    }
+    const n = Math.max(1, o.salvo || 1);
+    const pts = [];
+    for (let i = 0; i < n; i++) pts.push({ x: tx + (n > 1 ? (this.rng.next() - 0.5) * 5 : 0), z: tz + (n > 1 ? (this.rng.next() - 0.5) * 5 : 0) });
+    const r = this.useAbility(e.id, ab.id, ab.salvo ? pts : pts[0]);
+    e.order = null;
+    if (!r.ok) this._notify(e.owner, `${e.def.name}: ${r.reason}`, 'warn', `strike-fail-${e.id}`, e, 5);
+    else this.dispatchEvent(new CustomEvent('strike', { detail: { unit: e, projectile: r.projectile } }));
+    return null;
   }
 
   // Head for a target, re-planning the route every so often.
@@ -1535,6 +1936,7 @@ export class Match extends EventTarget {
     const o = e.order;
     e.chasing = false;
     if (o?.type === 'patrol') {
+      if (e.path && !e.path.length) o.turns = 0;
       o.leg = o.leg ? 0 : 1;
       o.x = o.leg ? o.bx : o.ax; o.z = o.leg ? o.bz : o.az;
       this._routeTo(e, o.x, o.z);
@@ -1727,9 +2129,10 @@ export class Match extends EventTarget {
       if (!p.alive) { p.sensors = []; continue; }
       if (this.role === 'client' && p !== this.local) continue;
       p.sensors = [];
+      const hacked = this.isHacked(p.index);
       for (const e of this.entities.values()) {
         if (e.owner !== p.index || e.carrier || (e.kind === 'building' && !e.constructed)) continue;
-        p.sensors.push({ x: e.x, z: e.z, v: e.vision, r: e.dived ? 0 : e.radar, scout: !!e.def.scout });
+        p.sensors.push({ x: e.x, z: e.z, v: e.vision, r: e.dived || hacked ? 0 : e.radar, scout: !!e.def.scout });
       }
       p.detected.clear();
       for (const e of this.entities.values()) {
@@ -1753,7 +2156,7 @@ export class Match extends EventTarget {
       return false;
     }
     const st = e.stealth ?? 1;
-    const underwater = e.defId === 'submarine';
+    const underwater = e.defId === 'submarine' || e.defId === 'ssbn';
     for (const s of p.sensors) {
       const d2 = (s.x - e.x) ** 2 + (s.z - e.z) ** 2;
       const v = s.v * st;
@@ -1797,19 +2200,33 @@ export class Match extends EventTarget {
     for (const e of this.entities.values()) if (e.owner === p.index) mine.push(e);
     const buildings = mine.filter((e) => e.kind === 'building' && e.constructed);
     const hasOil = p.stocks.oil > 1;
+    const hacked = p.hackedUntil > this.time; // a successful hack shuts the power plants down
+    let housing = 0;
     for (const b of buildings) {
-      if (b.def.power > 0) supply += b.def.power * (hasOil ? 1 : 0.35);
+      if (b.def.power > 0) supply += hacked ? 0 : b.def.power * (hasOil ? 1 : 0.35);
       else demand -= b.def.power || 0;
+      housing += b.def.housing || 0;
     }
+    p.housing = Math.min(MAX_POPULATION, housing);
     const ratio = demand ? Math.min(1, supply / demand) : 1;
     p.power = { supply: Math.round(supply), demand: Math.round(demand), ratio };
     const eff = 0.35 + 0.65 * ratio;
-    const delta = { treasury: 0, water: 0, food: 0, oil: 0, minerals: 0 };
+    const delta = { treasury: 0, water: 0, food: 0, oil: 0, minerals: 0, uranium: 0, enriched: 0 };
     const bonus = { infrastructure: 0, education: 0, health: 0, entertainment: 0, logistics: 0 };
     for (const b of buildings) {
       if (b.def.produce) for (const [k, v] of Object.entries(b.def.produce)) delta[k] += v * (prof.output[k] ?? 1) * eff;
       if (b.def.upkeep) for (const [k, v] of Object.entries(b.def.upkeep)) if (k !== 'oil' || hasOil) delta[k] -= v;
       if (b.def.index) for (const [k, v] of Object.entries(b.def.index)) bonus[k] += v * (bonus[k] > 20 ? 0.5 : 1) * eff;
+    }
+    // enrichment plants turn uranium ore into weapons-grade uranium, as far as the ore lasts
+    let ore = p.stocks.uranium + Math.max(0, delta.uranium);
+    for (const b of buildings) {
+      const cv = b.def.convert;
+      if (!cv) continue;
+      const k = eff * Math.min(1, ore / cv.from.uranium);
+      ore -= cv.from.uranium * k;
+      delta.uranium -= cv.from.uranium * k;
+      delta.enriched += cv.to.enriched * k;
     }
     const stab = p.stability / 100;
     delta.treasury += 18 * prof.taxRate * (p.population / 100) * (0.5 + stab) * (0.6 + 0.4 * eff);
@@ -1822,9 +2239,9 @@ export class Match extends EventTarget {
       if (u.moving && u.def.oilUse) delta.oil -= u.def.oilUse;
     }
     p.shortages.clear();
-    for (const k of STOCK_KEYS) {
-      p.stocks[k] += delta[k] * dt;
-      if (p.stocks[k] <= 0 && dt > 0) { p.stocks[k] = 0; if (delta[k] < 0) p.shortages.add(k); }
+    for (const k of ALL_STOCKS) {
+      p.stocks[k] = (p.stocks[k] || 0) + delta[k] * dt;
+      if (p.stocks[k] <= 0 && dt > 0) { p.stocks[k] = 0; if (delta[k] < 0 && k in LOW_STOCK) p.shortages.add(k); }
     }
     p.rates = delta;
     if (dt > 0 && !p.ai) this._resourceAlerts(p, delta, ratio);
@@ -1836,7 +2253,7 @@ export class Match extends EventTarget {
     if (p.shortages.has('treasury')) { T.infrastructure -= 15; T.entertainment -= 10; }
     if (p.shortages.has('oil')) { T.logistics -= 20; }
     if (ratio < 0.7) { T.infrastructure -= 20; T.entertainment -= 10; }
-    T.entertainment -= Math.min(30, p.weariness) + p.outrage;
+    T.entertainment -= Math.min(30, p.weariness) + p.outrage + p.frustration * 0.6;
     for (const k of Object.keys(T)) {
       T[k] = clamp(T[k], 0, 100);
       p.indices[k] += (T[k] - p.indices[k]) * (dt ? 0.05 : 1);
@@ -1844,17 +2261,24 @@ export class Match extends EventTarget {
     p.indexTarget = T;
     p.weariness = Math.max(0, p.weariness - 0.12 * dt);
     p.outrage = Math.max(0, p.outrage - 0.04 * dt);
+    p.frustration = Math.max(0, p.frustration - 0.08 * dt);
     const I = p.indices;
     const shortPenalty = p.shortages.size * 6;
-    p.stability = clamp(0.4 * I.entertainment + 0.3 * I.health + 0.15 * I.education + 0.15 * I.infrastructure - shortPenalty, 0, 100);
-    const growth = ((I.health - 50) / 100) * 0.06 - (p.shortages.has('food') || p.shortages.has('water') ? 0.4 : 0);
-    p.population = clamp(p.population + growth * dt, 15, 240);
+    p.stability = clamp(0.4 * I.entertainment + 0.3 * I.health + 0.15 * I.education + 0.15 * I.infrastructure - shortPenalty - p.frustration * 0.2, 0, 100);
+    // People move into free homes (faster when healthy and content) and leave when homes are lost.
+    const room = Math.max(15, p.housing) - p.population;
+    let growth = room > 0 ? (0.15 + room * 0.015) * (0.4 + I.health / 100) * (1 - Math.min(0.8, p.frustration / 100)) : room * 0.06;
+    if (p.shortages.has('food') || p.shortages.has('water')) growth = Math.min(growth, 0) - 0.4;
+    if (room > 0) growth = Math.min(growth, room);
+    p.population = clamp(p.population + growth * dt, 15, MAX_POPULATION);
     p.mods = {
       eff,
       build: (0.7 + 0.6 * (I.education * 0.4 + I.infrastructure * 0.6) / 100) * (0.5 + 0.5 * eff) * (p.stability < 25 ? 0.6 : 1),
       speed: 0.85 + 0.3 * (I.logistics / 100),
       accuracy: 0.72 + 0.28 * (I.education / 100),
       heal: 0.6 + 0.8 * (I.health / 100),
+      // frustrated people (homes destroyed) work and enlist slower
+      produce: 1 - Math.min(0.5, p.frustration / 120),
     };
     p.military = Math.round(mine.filter((u) => u.kind === 'unit' && u.weapons.length).reduce((s, u) => s + (u.def.cost.treasury || 0) * (u.hp / u.maxHp), 0) / 100);
   }
@@ -1914,15 +2338,26 @@ export class Match extends EventTarget {
   _updateVisuals(dt) {
     const L = this.local;
     const reveal = this.fog.revealAll;
+    const hacked = this.players.map((p) => p.hackedUntil > this.time);
+    glitchMat.opacity = 0.35 + Math.random() * 0.55;
+    glitchMat2.opacity = Math.random() < 0.3 ? 0.8 : 0.15;
     for (const e of this.entities.values()) {
-      const vis = !e.carrier && (reveal || this.isVisibleTo(L, e));
+      const vis = !e.carrier && !(e.landed && e.onDeck) && (reveal || this.isVisibleTo(L, e));
       e.obj.visible = vis;
+      if (e.kind === 'building') this._glitch(e, vis && hacked[e.owner] && e.constructed && hackable(e));
       if (!vis) continue;
       e.obj.position.set(e.x, e.landed ? Math.max(0, this.world.height(e.x, e.z)) + 2 : e.y, e.z);
       e.model.rotation.y = -e.heading;
       if (e.domain === 'air') {
         e.model.rotation.x = e.bank;
         e.shadow.position.y = Math.max(0, this.world.height(e.x, e.z)) - e.y + 0.3;
+        if (e.rattle > 0) {
+          e.rattle -= dt;
+          const a = Math.min(1, e.rattle) * 0.35;
+          e.model.rotation.x += (Math.random() - 0.5) * a * 2;
+          e.model.rotation.z = (Math.random() - 0.5) * a;
+          e.obj.position.y += (Math.random() - 0.5) * a * 6;
+        } else e.model.rotation.z = 0;
       }
       if (e.kind === 'building' && !e.constructed) e.model.scale.y = 0.12 + 0.88 * e.progress;
       const turret = e.model.userData.turret;
@@ -1955,6 +2390,23 @@ export class Match extends EventTarget {
         pr.blip.scale.setScalar(18 + Math.sin(this.time * 6) * 2);
       } else if (pr.blip) { this.root.remove(pr.blip); pr.blip = null; }
     }
+  }
+
+  _glitch(e, on) {
+    if (!on) { if (e.glitch) { e.obj.remove(e.glitch); e.glitch = null; } return; }
+    if (!e.glitch) {
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(glitchGeo, glitchMat), new THREE.Mesh(glitchGeo, glitchMat2));
+      g.children[1].scale.setScalar(1.08);
+      e.obj.add(g);
+      e.glitch = g;
+    }
+    const r = e.radius * 1.35;
+    const j = Math.random() < 0.15 ? 1 + (Math.random() - 0.5) * 0.25 : 1;
+    e.glitch.scale.set(r * j, r * 0.75, r / j);
+    e.glitch.position.y = r * 0.3;
+    e.glitch.rotation.y += 0.04;
+    if (Math.random() < 0.05) this.effects.fire.add({ x: e.x + (Math.random() - 0.5) * r, y: e.y + Math.random() * r, z: e.z + (Math.random() - 0.5) * r, life: 0.15, s0: 1.4, s1: 0.4, c0: [0.7, 0.4, 1], a: 0.9 });
   }
 
   // ------------------------------------------------------- notices

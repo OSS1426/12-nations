@@ -2,28 +2,47 @@
 // the player: it builds to its nation's strengths, keeps its people fed and
 // content, researches, scouts, defends its homeland and sends attack waves.
 // passive (the Tutorial): it builds and defends but never attacks.
+//
+// Solo difficulty:
+//   easy   - land and air attacks; the navy stays home to defend
+//   normal - also attacks by sea: warships, submarine and carrier missiles
+//   hard   - every means: earlier, bigger waves, missile salvos, hypersonic
+//            and nuclear strikes, hacking, paratroopers and full attacks
 
 import { UNITS } from '../data/units.js';
-import { BUILDINGS } from '../data/buildings.js';
+import { BUILDINGS, MAX_POPULATION } from '../data/buildings.js';
 import { makeRng } from '../util/rng.js';
 import { MARKET } from '../data/resources.js';
 
+export const LEVELS = {
+  easy: { naval: false, firstWave: 300, waveGap: 150, waveValue: 5500, think: 1.2, nuke: 0.15, strikes: ['nuclear', 'mirv', 'ballistic', 'slbm', 'cruise'] },
+  normal: { naval: true, firstWave: 270, waveGap: 135, waveValue: 5000, think: 1.1, nuke: 0.2, strikes: ['nuclear', 'mirv', 'ballistic', 'slbm', 'bm_salvo', 'cruise', 'tomahawk'] },
+  hard: { naval: true, firstWave: 210, waveGap: 105, waveValue: 4200, think: 0.9, nuke: 0.45, all: true, strikes: ['nuclear', 'hpm', 'mirv', 'bm_salvo', 'ballistic', 'slbm', 'tomahawk', 'cruise'] },
+};
+
 export class AIController {
-  constructor(match, index, { passive = false } = {}) {
+  constructor(match, index, { passive = false, level = 'easy', state = null } = {}) {
     this.m = match;
     this.passive = passive;
+    this.level = LEVELS[level] ? level : 'easy';
+    this.L = LEVELS[this.level];
     this.p = match.players[index];
     this.index = index;
     this.t = 0;
-    this.rng = makeRng(`ai:${match.seed}:${index}`);
-    this.nextWave = 300;
+    this.rng = makeRng(`ai:${match.seed}:${index}:${match.time | 0}`);
+    this.nextWave = this.L.firstWave;
     this.nextScout = 25;
+    this.nextNaval = this.L.firstWave + 60;
     this.waves = 0;
+    if (state) Object.assign(this, state);
   }
+
+  // What a checkpoint needs to carry on.
+  state() { return { nextWave: this.nextWave, nextScout: this.nextScout, nextNaval: this.nextNaval, waves: this.waves }; }
 
   update(dt) {
     this.t += dt;
-    if (this.t < 1.2) return;
+    if (this.t < this.L.think) return;
     this.t = 0;
     if (!this.p.alive || this.m.over) return;
     this.think();
@@ -56,6 +75,8 @@ export class AIController {
     if (p.rates.minerals < 1.5 && count('mine') < 3) urgent.push('mine');
     if (p.indices.entertainment < 40 && count('stadium') < 2) urgent.push('stadium');
     if (p.indices.health < 40 && count('hospital') < 2) urgent.push('hospital');
+    // grow the population: homes when they are nearly full
+    if (p.population > (p.housing || 0) * 0.85 && (p.housing || 0) < MAX_POPULATION && p.rates.food > 1 && p.rates.water > 1) urgent.push(p.stocks.treasury > 9000 ? 'complex' : 'house');
     const plan = [
       ['mine', 1], ['factory', 1], ['radar', 1],
       [s.naval >= 55 ? 'shipyard' : 'sam_site', 1],
@@ -70,6 +91,13 @@ export class AIController {
       ['university', time > 420 && p.indices.education < 75 ? 1 : 0],
       ['transit_hub', time > 480 && p.indices.logistics < 70 ? 1 : 0],
       ['factory', time > 540 ? 2 : 0],
+      // a navy for attacks by sea
+      ['shipyard', this.L.naval && time > 240 && s.naval >= 30 ? 1 : 0],
+      // hard: the uranium chain for nuclear strikes, and more launchers
+      ['missile_base', this.L.all && time > 260 ? 1 : 0],
+      ['uranium_mine', this.L.all && p.profile.nuclear && time > 420 ? 1 : 0],
+      ['enrichment', this.L.all && p.profile.nuclear && time > 480 ? 1 : 0],
+      ['university', this.L.all && time > 300 ? 1 : 0],
     ];
     const building = (id) => mine.some((e) => e.defId === id && !e.constructed);
     const wanted = [...urgent.filter((id) => !building(id)).map((id) => [id, count(id) + 1]), ...plan].filter(([id, n]) => count(id) < n);
@@ -101,8 +129,10 @@ export class AIController {
       soldiers: s.ground * 0.5, tank: s.ground, aa_gun: 25, apc: s.ground * 0.3, rocket_artillery: s.ground * 0.5, repair_medic: 10,
       missile_launcher: time > 240 ? s.missile * 0.4 : 0,
       corvette: s.naval * 0.6, destroyer: s.naval, submarine: s.naval * 0.6, supply_ship: 8, carrier: time > 480 ? s.naval * 0.3 : 0, landing_ship: 0,
-      fighter: s.air, helicopter: s.air * 0.5, drone: 25, tanker: 6, aewc: 10, airlifter: 4, stealth_bomber: time > 420 ? s.air * 0.3 : 0,
+      ssbn: this.L.all && time > 600 ? s.naval * 0.3 : 0,
+      fighter: s.air, helicopter: s.air * 0.5, drone: 25, tanker: 6, aewc: 10, airlifter: this.L.all ? 10 : 4, stealth_bomber: time > (this.L.all ? 300 : 420) ? s.air * 0.3 : 0,
     };
+    if (this.L.naval) { weights.destroyer *= 1.4; weights.submarine *= 1.5; weights.carrier *= 1.5; }
     if (this.passive) for (const k of Object.keys(weights)) if (!['soldiers', 'aa_gun', 'tank'].includes(k)) weights[k] = 0;
     // keep money aside for a strike when a launcher is ready and targets are known
     const launcherReady = p.known.size && mine.some((e) => ['ballistic', 'cruise'].some((a) => { const ab = m.abilityFor(e, a); return ab && ab.cd <= 0 && (e.kind === 'unit' || e.constructed); }));
@@ -111,7 +141,7 @@ export class AIController {
     for (const b of mine) {
       if (mine.filter((e) => e.kind === 'unit').length >= unitCap) break;
       if (b.kind !== 'building' || !b.constructed || !b.def.produces || b.defId === 'capitol' || b.queue.length >= 2) continue;
-      const options = b.def.produces.filter((u) => u !== 'builder' && weights[u] > 0);
+      const options = b.def.produces.filter((u) => u !== 'builder' && weights[u] > 0 && !m.unitLimit(b, u));
       const pick = this.weighted(options, weights);
       if (!pick) continue;
       const cost = m.unitCost(p.index, pick);
@@ -168,15 +198,56 @@ export class AIController {
       const value = (k) => ({ capitol: 10, factory: 6, airbase: 6, shipyard: 5, missile_base: 8, power_plant: 5, abm_site: 4 })[k.defId] || 2;
       targets.sort((a, b) => value(b) - value(a));
       for (const e of mine) {
-        for (const abId of ['nuclear', 'mirv', 'ballistic', 'slbm', 'cruise']) {
+        if (e.salvoQ?.length) continue;
+        for (const abId of this.L.strikes) {
           const ab = m.abilityFor(e, abId);
           if (!ab || ab.cd > 0 || ab.locked) continue;
-          if (abId === 'nuclear' && (time < 900 || p.stability < 50 || this.rng.chance(0.85))) continue;
+          if (abId === 'nuclear' && (time < (this.L.all ? 600 : 900) || p.stability < 50 || !this.rng.chance(this.L.nuke * 0.2))) continue;
           if (abId === 'mirv' && (time < 600 || this.rng.chance(0.5))) continue;
           if (e.kind === 'building' && !e.constructed) continue;
-          if (p.stocks.treasury - (ab.cost.treasury || 0) < reserve) continue;
+          if (ab.surfaced && e.dived) continue;
           const t = targets.find((k) => Math.hypot(k.x - e.x, k.z - e.z) < ab.range);
-          if (t) { m.useAbility(e.id, abId, this.jitter(t, 4)); break; }
+          if (!t) continue;
+          // salvos: as many missiles as the treasury allows, spread over the best targets
+          const n = ab.salvo ? Math.max(1, Math.min(ab.salvo, Math.floor((p.stocks.treasury - reserve) / Math.max(1, ab.cost.treasury || 1)))) : 1;
+          if (p.stocks.treasury - (ab.cost.treasury || 0) * n < reserve || !m.canAfford(p, ab.cost)) continue;
+          const inRange = targets.filter((k) => Math.hypot(k.x - e.x, k.z - e.z) < ab.range);
+          const pts = Array.from({ length: n }, (_, i) => this.jitter(inRange[i % inRange.length], 4));
+          if (m.useAbility(e.id, abId, ab.salvo ? pts : pts[0]).ok) break;
+        }
+      }
+    }
+
+    // ---- hard: hack the rival's grid before a wave, and paratroopers
+    if (this.L.all) {
+      for (const u of mine) {
+        const ab = m.abilityFor(u, 'hack');
+        if (!ab || ab.cd > 0 || !u.constructed || p.stocks.treasury < 4000) continue;
+        if (m.useAbility(u.id, 'hack').ok && p.hack) m.hackAnswer(p.index, this.rng.chance(0.6) ? p.hack.answer : p.hack.options.find((v) => v !== p.hack.answer));
+        break;
+      }
+      const lifter = mine.find((e) => e.defId === 'airlifter' && !e.order && !e.landed);
+      const drop = lifter && targets.find((k) => k.defId !== 'capitol' && Math.hypot(k.x - lifter.x, k.z - lifter.z) < 400);
+      if (drop) m.useAbility(lifter.id, 'airdrop', this.jitter(drop, 20));
+    }
+
+    // ---- naval strikes (normal and hard): the fleet sails on the enemy coast,
+    // submarines and carriers fire missiles at what they know
+    if (this.L.naval && time > this.nextNaval) {
+      const fleet = mine.filter((u) => u.kind === 'unit' && u.domain === 'sea' && !u.order && !u.cargo && u.defId !== 'supply_ship');
+      if (fleet.length >= (this.L.all ? 2 : 3)) {
+        this.nextNaval = time + this.L.waveGap;
+        const coast = m.world.coastNear(enemy.home.x, enemy.home.z);
+        const known = targets.filter((k) => m.get(k.id));
+        for (const u of fleet) {
+          const strike = m.strikeAbilities(u).find((a) => a.id !== 'nuclear' && a.id !== 'torpedo');
+          const t = known.find((k) => strike && Math.hypot(k.x - u.x, k.z - u.z) < strike.range * 1.6);
+          if (t && strike) m.orderAttack([u.id], t.id, strike.id);
+        }
+        const rest = fleet.filter((u) => !u.order).map((u) => u.id);
+        if (coast && rest.length) {
+          const off = m.world.nearestPassable(coast.x + (p.home.x - coast.x) * 0.08, coast.z + (p.home.z - coast.z) * 0.08, 'sea') || coast;
+          m.orderAttackMove(rest, off.x, off.z);
         }
       }
     }
@@ -184,13 +255,15 @@ export class AIController {
     // ---- attack waves
     const idle = army.filter((u) => !u.order && u.defId !== 'aa_gun' && Math.hypot(u.x - p.home.x, u.z - p.home.z) < 160);
     const value = idle.reduce((sum, u) => sum + (UNITS[u.defId].cost.treasury || 0), 0);
-    if (time > this.nextWave && (value > 5500 + this.waves * 2000 || (time > this.nextWave + 150 && idle.length >= 6))) {
+    if (time > this.nextWave && (value > this.L.waveValue + this.waves * 2000 || (time > this.nextWave + this.L.waveGap && idle.length >= 6))) {
       this.waves++;
-      this.nextWave = time + 150;
+      this.nextWave = time + this.L.waveGap;
       const cap = enemy.capitolId && p.known.has(enemy.capitolId) ? m.get(enemy.capitolId) : null;
       const ground = idle.filter((u) => u.domain === 'ground');
-      const sea = idle.filter((u) => u.domain === 'sea');
+      // easy keeps the navy at home; normal and hard send it along
+      const sea = this.L.naval ? idle.filter((u) => u.domain === 'sea') : [];
       const air = idle.filter((u) => u.domain === 'air');
+      if (this.L.all && cap && this.waves % 2 === 0) { m.fullAttack(p.index, cap.x, cap.z, cap.id); return; }
       if (ground.length) {
         const path = m.world.findPath(p.home, enemy.home, 'ground');
         // attack-move: fight whatever they meet on the way

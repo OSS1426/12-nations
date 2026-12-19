@@ -6,8 +6,16 @@
 import * as THREE from 'three';
 
 const flashGeo = new THREE.SphereGeometry(1, 12, 8);
+const ballGeo = new THREE.SphereGeometry(1, 24, 16);
+const domeGeo = new THREE.SphereGeometry(1, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2);
 const ringGeo = new THREE.RingGeometry(0.8, 1, 48).rotateX(-Math.PI / 2);
+const thinRingGeo = new THREE.RingGeometry(0.93, 1, 64).rotateX(-Math.PI / 2);
+const torusGeo = new THREE.TorusGeometry(1, 0.08, 8, 48).rotateX(Math.PI / 2);
 const scorchGeo = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
+const discGeo = new THREE.CircleGeometry(1, 40).rotateX(-Math.PI / 2);
+const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+const rockMat = new THREE.MeshLambertMaterial({ color: '#5f564c' });
+const charMat = new THREE.MeshLambertMaterial({ color: '#2b2622' });
 
 function softTexture() {
   const c = document.createElement('canvas');
@@ -48,7 +56,20 @@ function scorchTexture() {
   return new THREE.CanvasTexture(c);
 }
 
-let SOFT = null, SCORCH = null;
+function glowTexture(inner, outer) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grd.addColorStop(0, inner);
+  grd.addColorStop(0.7, outer);
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
+let SOFT = null, SCORCH = null, RADGLOW = null;
 
 // One batch of billboard particles.
 class Batch {
@@ -117,7 +138,8 @@ class Batch {
     this.vx[i] = o.vx || 0; this.vy[i] = o.vy || 0; this.vz[i] = o.vz || 0;
     this.age[i] = -1; this.life[i] = o.life; // -1: new, shown for at least one frame
     this.s0[i] = o.s0; this.s1[i] = o.s1 ?? o.s0;
-    this.a0[i] = o.a ?? 1; this.fin[i] = o.fin ?? (o.life < 0.4 ? 0 : 0.1); // short flashes start fully visible this.drag[i] = o.drag ?? 0; this.grav[i] = o.grav ?? 0;
+    this.a0[i] = o.a ?? 1; this.fin[i] = o.fin ?? (o.life < 0.4 ? 0 : 0.1); // short flashes start fully visible
+    this.drag[i] = o.drag ?? 0; this.grav[i] = o.grav ?? 0;
     const c0 = o.c0 || [1, 1, 1], c1 = o.c1 || c0;
     this.r[i] = c0[0]; this.g[i] = c0[1]; this.b[i] = c0[2];
     this.r1[i] = c1[0]; this.g1[i] = c1[1]; this.b1[i] = c1[2];
@@ -169,9 +191,19 @@ export class Effects {
     this.scene = scene;
     this.items = [];
     this.trails = [];
-    this.smoke = new Batch(scene, 3200, false);
-    this.fire = new Batch(scene, 2200, true);
+    this.smoke = new Batch(scene, 5200, false);
+    this.fire = new Batch(scene, 3200, true);
     this.scorches = [];
+    this.burners = []; // lasting fires: { x, y, z, size, t, life, acc }
+    this.wrecks = []; // sinking ships, burning hulks, falling aircraft
+    this.emitters = []; // nuclear cloud and radiation particle sources
+    this.rubbles = [];
+    // hooks set by the match and the app
+    this.modelFor = null; // (defId, owner) => Object3D
+    this.onShake = null; // (x, z, strength, seconds) => camera shake
+    this.onShock = null; // (x, z, radius, strength) => rattle aircraft
+    this.onCrater = null; // (x, z, radius) => dig the terrain
+    this.onFlash = null; // (strength) => screen flash
     this.record = null; // host: (name, args) => void
     this.onFx = null; // sound: (name, x, y, z, size, kind) => void
     this.quality = 1;
@@ -226,32 +258,254 @@ export class Effects {
     this.scorches.push({ obj: m, t: 0, life: 40 });
   }
 
+  // Nuclear blast: flash, rising fireball, mushroom cloud with a rolling cap,
+  // condensation ring, ground shockwave and dust surge, burning debris,
+  // earthquake, a crater with rubble, and a radiation zone for 10 seconds.
   nuke(x, y, z, radius) {
     this.record?.('nuke', [x, y, z, radius]);
     this._fx('nuke', x, y, z, radius);
-    this.explosion(x, y + 4, z, radius * 0.6, '#fff1c1');
-    const stemMat = new THREE.MeshLambertMaterial({ color: '#d9b18a', emissive: '#7a3a12', transparent: true, opacity: 0.9, depthWrite: false });
-    const stem = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.12, radius * 0.22, 1, 14), stemMat);
-    stem.position.set(x, y, z);
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(radius * 0.45, 18, 12), stemMat.clone());
-    cap.scale.y = 0.55;
-    cap.position.set(x, y, z);
+    const q = this.quality;
+    const g = Math.max(0, y);
+    this.onFlash?.(1);
+    this.onShake?.(x, z, 1, 4);
+    this.onShock?.(x, z, radius * 3.2, 1);
+    // blinding flash
+    const flash = new THREE.Mesh(ballGeo, new THREE.MeshBasicMaterial({ color: '#fffbe8', transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending }));
+    flash.position.set(x, g + radius * 0.2, z);
+    this.scene.add(flash);
+    this.items.push({ obj: flash, t: 0, life: 1.1, kind: 'nflash', size: radius });
+    // fireball that rises and darkens into the cap
+    const ball = new THREE.Mesh(ballGeo, new THREE.MeshBasicMaterial({ color: '#ffd27a', transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending }));
+    ball.position.set(x, g + radius * 0.25, z);
+    this.scene.add(ball);
+    this.items.push({ obj: ball, t: 0, life: 5, kind: 'fireball', size: radius, base: g });
+    // solid body of the cap and stem under the particles
+    const capMat = new THREE.MeshLambertMaterial({ color: '#8a6a52', emissive: '#c2531a', transparent: true, opacity: 0.85, depthWrite: false });
+    const cap = new THREE.Mesh(ballGeo, capMat);
+    cap.position.set(x, g, z);
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.1, radius * 0.2, 1, 16, 1, true), new THREE.MeshLambertMaterial({ color: '#9b7c62', emissive: '#7a3a12', transparent: true, opacity: 0.75, depthWrite: false, side: THREE.DoubleSide }));
+    stem.position.set(x, g, z);
     this.scene.add(stem, cap);
-    this.items.push({ obj: stem, t: 0, life: 9, kind: 'stem', radius, base: y });
-    this.items.push({ obj: cap, t: 0, life: 9, kind: 'cap', radius, base: y });
-    const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: '#fff5d6', transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }));
-    ring.position.set(x, Math.max(0.5, y + 0.5), z);
-    this.scene.add(ring);
-    this.items.push({ obj: ring, t: 0, life: 2.6, kind: 'ring', size: radius * 2.6 });
-    for (let i = 0; i < 90; i++) {
-      const a = Math.random() * 6.28, sp = rnd(10, 40);
-      this.smoke.add({ x, y: y + 2, z, vx: Math.cos(a) * sp, vy: rnd(0, 4), vz: Math.sin(a) * sp, life: rnd(4, 8), s0: radius * 0.3, s1: radius * rnd(0.7, 1.1), c0: [0.55, 0.45, 0.35], c1: [0.35, 0.32, 0.3], a: 0.6, drag: 0.9 });
+    this.items.push({ obj: stem, t: 0, life: 14, kind: 'stem', radius, base: g });
+    this.items.push({ obj: cap, t: 0, life: 14, kind: 'cap', radius, base: g });
+    // condensation (Wilson) ring around the stem
+    const wilson = new THREE.Mesh(torusGeo, new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0, depthWrite: false }));
+    wilson.position.set(x, g + radius * 0.6, z);
+    this.scene.add(wilson);
+    this.items.push({ obj: wilson, t: 0, life: 4.5, kind: 'wilson', size: radius, base: g });
+    // ground shockwave rings
+    for (const [delay, life, mul, col] of [[0, 2.4, 4.2, '#fff5d6'], [0.25, 3.2, 3.2, '#d9c7a8']]) {
+      const ring = new THREE.Mesh(thinRingGeo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+      ring.position.set(x, g + 0.8, z);
+      this.scene.add(ring);
+      this.items.push({ obj: ring, t: -delay, life, kind: 'shock', size: radius * mul });
     }
-    for (let i = 0; i < 60; i++) {
-      const h = rnd(0, radius * 1.3);
-      this.smoke.add({ x: x + rnd(-4, 4), y: y + h, z: z + rnd(-4, 4), vx: rnd(-1, 1), vy: rnd(2, 6), vz: rnd(-1, 1), life: rnd(6, 10), s0: radius * 0.25, s1: radius * 0.6, c0: [0.7, 0.5, 0.35], c1: [0.4, 0.37, 0.35], a: 0.5, drag: 0.3 });
+    // base surge: dust racing out along the ground
+    for (let i = 0; i < 160 * q; i++) {
+      const a = Math.random() * 6.28, sp = rnd(25, 75);
+      const shade = rnd(0.42, 0.6);
+      this.smoke.add({ x: x + Math.cos(a) * radius * 0.2, y: g + rnd(0.5, 4), z: z + Math.sin(a) * radius * 0.2, vx: Math.cos(a) * sp, vy: rnd(0, 3), vz: Math.sin(a) * sp, life: rnd(5, 9), s0: radius * 0.18, s1: radius * rnd(0.55, 0.85), c0: [shade + 0.1, shade, shade - 0.08], c1: [shade - 0.05, shade - 0.06, shade - 0.08], a: 0.55, drag: 0.85, fin: 0.02 });
     }
-    this.scorch(x, z, radius * 1.4);
+    // the mushroom cloud: a particle source that feeds the stem and the rolling cap
+    this.emitters.push({ kind: 'mushroom', x, z, g, radius, t: 0, life: 7, acc: 0 });
+    // burning debris and fires across the blast zone
+    for (let i = 0; i < 7; i++) {
+      const a = Math.random() * 6.28, r = rnd(0.25, 0.9) * radius;
+      const fx = x + Math.cos(a) * r, fz = z + Math.sin(a) * r;
+      this._burn(fx, (this.heightAt ? this.heightAt(fx, fz) : 0) + 0.5, fz, rnd(2, 4), 10);
+    }
+    this.scorch(x, z, radius * 1.6);
+    // crater and rubble, then the lingering radiation
+    this.onCrater?.(x, z, radius * 0.45);
+    this._rubble(x, z, radius * 0.45, 90);
+    this._radiation(x, z, radius * 1.3, 10);
+  }
+
+  // Conventional heavy blast (ballistic, MIRV, HPM): a jolt and a pressure wave.
+  quake(x, z, strength, radius) {
+    this.record?.('quake', [x, z, strength, radius]);
+    this.onShake?.(x, z, strength, 0.8 + strength * 2);
+    this.onShock?.(x, z, radius, strength);
+  }
+
+  _radiation(x, z, r, life) {
+    RADGLOW ||= glowTexture('rgba(150,255,90,0.85)', 'rgba(70,200,40,0.3)');
+    const gy = (this.heightAt ? this.heightAt(x, z) : 0) + 1;
+    const disc = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({ map: RADGLOW, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+    disc.position.set(x, gy, z);
+    disc.scale.setScalar(r);
+    disc.renderOrder = 1;
+    const dome = new THREE.Mesh(domeGeo, new THREE.MeshBasicMaterial({ color: '#7dff5a', transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
+    dome.position.set(x, gy - 1, z);
+    dome.scale.set(r, r * 0.45, r);
+    this.scene.add(disc, dome);
+    this.items.push({ obj: disc, t: 0, life, kind: 'rad', size: r });
+    this.items.push({ obj: dome, t: 0, life, kind: 'raddome', size: r });
+    this.emitters.push({ kind: 'rad', x, z, g: gy, radius: r, t: 0, life, acc: 0 });
+  }
+
+  _rubble(x, z, r, n) {
+    const inst = new THREE.InstancedMesh(rockGeo, rockMat, n);
+    const m = new THREE.Matrix4(), qt = new THREE.Quaternion(), e = new THREE.Euler(), sc = new THREE.Vector3(), ps = new THREE.Vector3();
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * 6.28, d = r * rnd(0.75, 1.7);
+      const rx = x + Math.cos(a) * d, rz = z + Math.sin(a) * d;
+      const size = rnd(0.5, 1.9) * (d < r * 1.2 ? 1.3 : 0.8);
+      ps.set(rx, (this.heightAt ? this.heightAt(rx, rz) : 0) + size * 0.3, rz);
+      qt.setFromEuler(e.set(Math.random() * 3, Math.random() * 3, Math.random() * 3));
+      sc.set(size, size * rnd(0.5, 1), size * rnd(0.7, 1.2));
+      inst.setMatrixAt(i, m.compose(ps, qt, sc));
+    }
+    inst.castShadow = true;
+    this.scene.add(inst);
+    this.rubbles.push(inst);
+    if (this.rubbles.length > 6) { const old = this.rubbles.shift(); this.scene.remove(old); old.dispose(); }
+  }
+
+  // A fire that keeps burning (wrecks, buildings, crash sites).
+  burn(x, y, z, size = 3, life = 10) {
+    this.record?.('burn', [x, y, z, size, life]);
+    this._burn(x, y, z, size, life);
+  }
+
+  _burn(x, y, z, size, life) {
+    if (this.burners.length > 60) this.burners.shift();
+    this.burners.push({ x, y, z, size, t: 0, life, acc: 0 });
+  }
+
+  // Destroyed units and buildings: 'sink' (ships go down), 'burn' (vehicles
+  // burn for 10 s), 'collapse' (buildings fall in and burn), 'fall' (aircraft
+  // spin down trailing fire until they hit the ground or the sea).
+  wreck(kind, x, y, z, heading, bank, size, defId, owner, speed = 0) {
+    this.record?.('wreck', [kind, x, y, z, heading, bank, size, defId, owner, speed]);
+    const model = this.modelFor?.(defId, owner);
+    if (!model) { if (kind !== 'fall') this._burn(x, y, z, size, 10); return; }
+    if (kind === 'burn' || kind === 'collapse') model.traverse((o) => { if (o.isMesh) o.material = charMat; });
+    const root = new THREE.Group();
+    root.position.set(x, y, z);
+    model.rotation.y = -heading;
+    root.add(model);
+    this.scene.add(root);
+    const w = { kind, root, model, t: 0, x, y, z, heading, size, speed, vy: 0, roll: bank || 0, spin: rnd(1.5, 3) * (Math.random() < 0.5 ? -1 : 1), acc: 0, list: rnd(-1, 1) };
+    w.life = kind === 'sink' ? 9 : kind === 'fall' ? 12 : kind === 'collapse' ? 12 : 10.5;
+    if (kind === 'burn' || kind === 'collapse') this._burn(x, y + (kind === 'collapse' ? 1.5 : 0.8), z, kind === 'collapse' ? size * 0.55 : size * 0.6, 10);
+    this.wrecks.push(w);
+    if (this.wrecks.length > 50) { const old = this.wrecks.shift(); this.scene.remove(old.root); }
+  }
+
+  _updateWreck(w, dt) {
+    w.t += dt;
+    const k = w.t / w.life;
+    const m = w.model;
+    if (w.kind === 'sink') {
+      // lists over, bow rises, then slides under in a ring of foam and oil
+      const sinkK = Math.max(0, (w.t - 1.2) / (w.life - 1.2));
+      w.root.position.y = -sinkK * sinkK * w.size * 3.2;
+      m.rotation.x = w.list * Math.min(1, w.t / 3) * 0.5;
+      m.rotation.z = Math.min(1, w.t / 5) * 0.45;
+      w.acc += dt;
+      if (w.acc > 0.12) {
+        w.acc = 0;
+        const ox = w.x + rnd(-1, 1) * w.size, oz = w.z + rnd(-1, 1) * w.size;
+        this.smoke.add({ x: ox, y: 0.4, z: oz, vx: rnd(-0.5, 0.5), vy: rnd(0.8, 2), vz: rnd(-0.5, 0.5), life: rnd(1, 2), s0: w.size * 0.3, s1: w.size * 0.8, c0: [0.95, 0.98, 1], a: 0.6, drag: 1 });
+        if (w.t < 5) {
+          this.smoke.add({ x: ox, y: 2, z: oz, vy: rnd(2, 4), life: rnd(3, 6), s0: w.size * 0.5, s1: w.size * 2, c0: [0.12, 0.11, 0.1], c1: [0.3, 0.29, 0.28], a: 0.6, drag: 0.3 });
+          this.fire.add({ x: ox, y: 1.5, z: oz, vy: rnd(1, 3), life: rnd(0.4, 0.8), s0: w.size * 0.4, s1: w.size * 0.7, c0: FIRE[0], c1: FIRE[1], a: 0.85 });
+        }
+      }
+    } else if (w.kind === 'fall') {
+      // keeps flying forward, nose drops, spins and burns until impact
+      const ground = this.heightAt ? this.heightAt(w.root.position.x, w.root.position.z) : 0;
+      const sp = Math.max(8, w.speed * 0.8);
+      w.vy -= 16 * dt;
+      w.root.position.x += Math.cos(w.heading) * sp * dt;
+      w.root.position.z += Math.sin(w.heading) * sp * dt;
+      w.root.position.y += w.vy * dt;
+      w.roll += w.spin * dt;
+      m.rotation.x = w.roll;
+      m.rotation.z = Math.max(-1.1, w.vy / 30);
+      w.acc += dt;
+      const p = w.root.position;
+      if (w.acc > 0.03) {
+        w.acc = 0;
+        this.fire.add({ x: p.x, y: p.y, z: p.z, vx: rnd(-1, 1), vy: rnd(0, 1), vz: rnd(-1, 1), life: rnd(0.3, 0.6), s0: w.size * 0.5 + 1, s1: w.size * 0.3 + 0.6, c0: FIRE[0], c1: FIRE[1], a: 0.9, fin: 0 });
+        this.smoke.add({ x: p.x, y: p.y, z: p.z, vx: rnd(-0.6, 0.6), vy: rnd(0.2, 1), vz: rnd(-0.6, 0.6), life: rnd(2.5, 4.5), s0: 1.2, s1: 4.5, c0: [0.1, 0.09, 0.09], c1: [0.32, 0.3, 0.29], a: 0.7, drag: 0.4, fin: 0 });
+      }
+      if (p.y <= Math.max(0, ground) + 0.5 || w.t > w.life - 0.1) {
+        const rec = this.record; this.record = null;
+        if (ground < 0) this.splash(p.x, p.z, 3.5);
+        else { this.explosion(p.x, ground + 1, p.z, 4); this._burn(p.x, ground + 0.5, p.z, 2.6, 10); }
+        this.record = rec;
+        w.t = w.life;
+      }
+    } else if (w.kind === 'collapse') {
+      const c = Math.min(1, w.t / 1.6);
+      m.scale.y = 1 - c * 0.78;
+      m.rotation.z = c * 0.08 * w.list;
+      if (w.t > w.life - 2) w.root.position.y = w.y - (w.t - (w.life - 2)) * 1.5;
+    } else {
+      // burning hulk, settling into the ground at the end
+      if (w.t > w.life - 1.5) w.root.position.y = w.y - (w.t - (w.life - 1.5)) * w.size * 0.6;
+    }
+    return k >= 1;
+  }
+
+  _updateEmitter(em, dt) {
+    em.t += dt;
+    em.acc += dt;
+    const q = this.quality;
+    const R = em.radius;
+    if (em.kind === 'mushroom') {
+      if (em.acc < 0.05) return em.t >= em.life;
+      em.acc = 0;
+      const top = em.g + R * 1.5 * (1 - Math.exp(-em.t / 1.6));
+      const capR = R * (0.25 + 0.4 * (1 - Math.exp(-em.t / 2.2)));
+      const hot = Math.max(0, 1 - em.t / 4);
+      // rolling cap: a torus of billows that turns from fire to dust
+      for (let i = 0; i < 26 * q; i++) {
+        const a = Math.random() * 6.28, b = Math.random() * 6.28;
+        const tube = capR * 0.45;
+        const rr = capR + Math.cos(b) * tube;
+        const px = em.x + Math.cos(a) * rr, pz = em.z + Math.sin(a) * rr, py = top + Math.sin(b) * tube * 0.7;
+        const out = rnd(0.5, 2);
+        const c0 = hot > 0.3 ? [1, 0.55 + hot * 0.3, 0.25] : [0.62, 0.5, 0.4];
+        const shade = rnd(0.34, 0.5);
+        this.smoke.add({ x: px, y: py, z: pz, vx: Math.cos(a) * out, vy: rnd(0.5, 2) + Math.sin(b) * 1.5, vz: Math.sin(a) * out, life: rnd(7, 11), s0: R * 0.22, s1: R * rnd(0.45, 0.7), c0, c1: [shade + 0.08, shade, shade - 0.06], a: 0.7, drag: 0.4, fin: 0.04 });
+      }
+      // glowing heart of the cap while it is hot
+      if (hot > 0) for (let i = 0; i < 6 * q; i++) this.fire.add({ x: em.x + rnd(-1, 1) * capR * 0.6, y: top + rnd(-0.3, 0.3) * capR * 0.4, z: em.z + rnd(-1, 1) * capR * 0.6, vy: rnd(0, 2), life: rnd(0.6, 1.2), s0: R * 0.25, s1: R * 0.4, c0: [1, 0.7, 0.3], c1: [0.8, 0.2, 0.05], a: 0.5 * hot });
+      // the stem: dust and smoke sucked up from the ground
+      for (let i = 0; i < 12 * q; i++) {
+        const h = Math.random();
+        const sr = R * (0.08 + 0.12 * (1 - h));
+        const a = Math.random() * 6.28;
+        const shade = rnd(0.4, 0.55);
+        this.smoke.add({ x: em.x + Math.cos(a) * sr, y: em.g + h * (top - em.g) * 0.95, z: em.z + Math.sin(a) * sr, vx: -Math.cos(a) * 0.6, vy: rnd(3, 7), vz: -Math.sin(a) * 0.6, life: rnd(4, 7), s0: R * 0.12, s1: R * 0.3, c0: hot > 0.5 && h < 0.3 ? [1, 0.6, 0.3] : [shade + 0.1, shade + 0.04, shade - 0.04], c1: [shade, shade - 0.02, shade - 0.05], a: 0.55, drag: 0.4, fin: 0.05 });
+      }
+    } else if (em.kind === 'rad') {
+      if (em.acc < 0.08) return em.t >= em.life;
+      em.acc = 0;
+      const fade = Math.min(1, (em.life - em.t) / 2);
+      for (let i = 0; i < 6 * q; i++) {
+        const a = Math.random() * 6.28, d = Math.sqrt(Math.random()) * R;
+        this.fire.add({ x: em.x + Math.cos(a) * d, y: em.g + rnd(0, 3), z: em.z + Math.sin(a) * d, vy: rnd(1.5, 4), life: rnd(1, 2), s0: rnd(0.8, 1.6), s1: 0.3, c0: [0.5, 1, 0.3], c1: [0.2, 0.7, 0.1], a: 0.8 * fade });
+      }
+    }
+    return em.t >= em.life;
+  }
+
+  _updateBurner(b, dt) {
+    b.t += dt;
+    b.acc += dt;
+    if (b.acc > 0.07) {
+      b.acc = 0;
+      const fade = Math.min(1, (b.life - b.t) / 2.5);
+      const s = b.size;
+      this.fire.add({ x: b.x + rnd(-0.4, 0.4) * s, y: b.y, z: b.z + rnd(-0.4, 0.4) * s, vx: rnd(-0.5, 0.5), vy: rnd(1.5, 3.5) * (0.5 + s * 0.2), vz: rnd(-0.5, 0.5), life: rnd(0.4, 0.9), s0: s * rnd(0.6, 1), s1: s * 0.3, c0: [1, 0.78, 0.35], c1: [0.95, 0.25, 0.05], a: 0.9 * fade, drag: 1 });
+      if (Math.random() < 0.6) this.smoke.add({ x: b.x + rnd(-0.3, 0.3) * s, y: b.y + s * 0.8, z: b.z + rnd(-0.3, 0.3) * s, vx: rnd(-0.4, 0.4) + 0.6, vy: rnd(2, 4), vz: rnd(-0.4, 0.4), life: rnd(3, 5), s0: s * 0.7, s1: s * 2.6, c0: [0.14, 0.13, 0.12], c1: [0.34, 0.33, 0.32], a: 0.55 * fade, drag: 0.3 });
+      if (Math.random() < 0.15) this.fire.add({ x: b.x, y: b.y + s * 0.3, z: b.z, vx: rnd(-3, 3), vy: rnd(3, 7), vz: rnd(-3, 3), life: rnd(0.6, 1.2), s0: 0.35, s1: 0.1, c0: [1, 0.9, 0.6], c1: [1, 0.4, 0.1], grav: 12 });
+    }
+    return b.t >= b.life;
   }
 
   tracer(from, to, color = '#ffe08a', kind = 'gun') {
@@ -260,6 +514,20 @@ export class Effects {
   }
 
   _tracer(from, to, color, kind) {
+    if (kind === 'ciws') {
+      // radar-guided close-in gun: a stream of rounds
+      this._fx('gun', from.x, from.y, from.z, 1.4, 'ciws');
+      for (let i = 0; i < 3; i++) {
+        const t = to.clone().add(new THREE.Vector3(rnd(-1.5, 1.5), rnd(-1, 1), rnd(-1.5, 1.5)));
+        const g = new THREE.BufferGeometry().setFromPoints([from.clone(), t]);
+        const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color: '#ffd9a0', transparent: true, opacity: 0.95 }));
+        this.scene.add(l);
+        this.items.push({ obj: l, t: -i * 0.03, life: 0.1, kind: 'line' });
+      }
+      this.fire.add({ x: from.x, y: from.y, z: from.z, life: 0.08, s0: 1.8, s1: 1, c0: [1, 0.85, 0.5], a: 1 });
+      this.fire.add({ x: to.x, y: to.y, z: to.z, life: 0.2, s0: 1.2, s1: 2, c0: [1, 0.8, 0.45], c1: [0.5, 0.3, 0.2], a: 0.7 });
+      return;
+    }
     this._fx(kind === 'flak' ? 'flak' : 'gun', from.x, from.y, from.z, 1, kind);
     const g = new THREE.BufferGeometry().setFromPoints([from.clone(), to.clone()]);
     const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
@@ -279,7 +547,7 @@ export class Effects {
 
   // Launch: blast of fire and a rolling cloud of exhaust smoke.
   launch(from, kind, nuclear = false) {
-    const big = kind === 'ballistic' || kind === 'mirv';
+    const big = kind === 'ballistic' || kind === 'mirv' || kind === 'hpm';
     this._fx('launch', from.x, from.y, from.z, big ? 3 : kind === 'cruise' ? 2 : 1, nuclear ? 'nuclear' : kind);
     const n = big ? 34 : kind === 'cruise' ? 16 : kind === 'sam' || kind === 'abm' ? 12 : 5;
     const sz = big ? 4 : kind === 'cruise' ? 2.6 : 1.6;
@@ -297,9 +565,9 @@ export class Effects {
     const tr = {
       obj, kind, alive: true, visible: true, acc: 0, last: obj.position.clone(),
       every: heavy ? 0.022 : kind === 'cruise' ? 0.035 : kind === 'warhead' ? 0.03 : 0.03,
-      size: heavy ? 1.8 : kind === 'cruise' ? 1.1 : kind === 'warhead' ? 0.9 : 0.7,
-      life: heavy ? 6 : kind === 'cruise' ? 3 : 2.2,
-      color: nuclear ? [0.95, 0.93, 0.85] : kind === 'rocket' ? [0.75, 0.72, 0.68] : SMOKE_LIGHT,
+      size: heavy ? 1.8 : kind === 'cruise' ? 1.1 : kind === 'warhead' ? 0.9 : kind === 'hpm' ? 0.9 : 0.7,
+      life: heavy ? 6 : kind === 'cruise' ? 3 : kind === 'hpm' ? 1.6 : 2.2,
+      color: nuclear ? [0.95, 0.93, 0.85] : kind === 'rocket' ? [0.75, 0.72, 0.68] : kind === 'hpm' ? [0.85, 0.88, 1] : SMOKE_LIGHT,
     };
     this.trails.push(tr);
     return tr;
@@ -387,6 +655,9 @@ export class Effects {
       case 'puff': this.puff(a[0], a[1], a[2], a[3]); break;
       case 'splash': this.splash(a[0], a[1], a[2]); break;
       case 'sink': this.sink(a[0], a[1], a[2]); break;
+      case 'burn': this._burn(a[0], a[1], a[2], a[3], a[4]); break;
+      case 'wreck': this.wreck(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]); break;
+      case 'quake': this.quake(a[0], a[1], a[2], a[3]); break;
     }
   }
 
@@ -398,19 +669,60 @@ export class Effects {
       if (k >= 1) {
         this.scene.remove(it.obj);
         if (it.obj.material) it.obj.material.dispose();
-        if (it.kind === 'line' || it.kind === 'stem' || it.kind === 'cap') it.obj.geometry.dispose();
+        if (it.kind === 'line' || it.kind === 'stem') it.obj.geometry.dispose();
         this.items.splice(i, 1);
         continue;
       }
       const o = it.obj;
+      if (it.t < 0) { o.visible = false; continue; }
+      o.visible = true;
       switch (it.kind) {
         case 'flash': o.scale.setScalar(it.size * (0.3 + k * 0.9)); o.material.opacity = 0.9 * (1 - k); break;
         case 'ring': o.scale.setScalar(it.size * (0.2 + k * 1.8)); o.material.opacity = 0.7 * (1 - k); break;
         case 'line': o.material.opacity = 0.9 * (1 - k); break;
-        case 'stem': o.scale.set(1, Math.min(1, k * 3) * it.radius * 1.3, 1); o.position.y = it.base + o.scale.y / 2; o.material.opacity = 0.9 * (1 - k * k); break;
-        case 'cap': o.position.y = it.base + Math.min(1, k * 3) * it.radius * 1.3; o.scale.setScalar(0.4 + Math.min(1, k * 2)); o.scale.y *= 0.55; o.material.opacity = 0.9 * (1 - k * k); break;
+        case 'stem': {
+          const top = it.radius * 1.5 * (1 - Math.exp(-it.t / 1.6));
+          o.scale.set(1, Math.max(0.1, top), 1); o.position.y = it.base + top / 2;
+          o.material.opacity = 0.75 * (1 - k * k) * Math.min(1, it.t * 2);
+          o.material.emissive.setRGB(0.48 * Math.max(0, 1 - it.t / 3), 0.23 * Math.max(0, 1 - it.t / 3), 0.07 * Math.max(0, 1 - it.t / 3));
+          break;
+        }
+        case 'cap': {
+          const top = it.radius * 1.5 * (1 - Math.exp(-it.t / 1.6));
+          const r = it.radius * (0.22 + 0.36 * (1 - Math.exp(-it.t / 2.2)));
+          o.position.y = it.base + top; o.scale.set(r, r * 0.5, r);
+          o.material.opacity = 0.85 * (1 - k * k) * Math.min(1, it.t * 1.5);
+          const hot = Math.max(0, 1 - it.t / 3.5);
+          o.material.emissive.setRGB(0.76 * hot, 0.33 * hot, 0.1 * hot);
+          break;
+        }
+        case 'nflash': o.scale.setScalar(it.size * (0.3 + Math.min(1, k * 4) * 0.9)); o.material.opacity = k < 0.15 ? 1 : Math.max(0, 1 - (k - 0.15) / 0.85); break;
+        case 'fireball': {
+          const r = it.size * (0.25 + 0.2 * Math.min(1, it.t * 1.5));
+          o.scale.setScalar(r);
+          o.position.y = it.base + r + it.size * 0.9 * (1 - Math.exp(-it.t / 1.4));
+          o.material.color.setRGB(1, 0.85 - k * 0.5, 0.5 - k * 0.45);
+          o.material.opacity = Math.max(0, 1 - k * 1.1);
+          break;
+        }
+        case 'wilson': {
+          const a = Math.min(1, it.t / 0.8) * Math.max(0, 1 - (it.t - 1) / 3.5);
+          o.scale.setScalar(it.size * (0.3 + k * 1.1));
+          o.position.y = it.base + it.size * (0.55 + k * 0.4);
+          o.material.opacity = 0.75 * a;
+          break;
+        }
+        case 'shock': o.scale.setScalar(it.size * (0.05 + (1 - (1 - k) ** 2) * 0.95)); o.material.opacity = 0.85 * (1 - k); break;
+        case 'rad': o.material.opacity = 0.55 * Math.min(1, it.t) * Math.min(1, (it.life - it.t) / 2) * (0.75 + 0.25 * Math.sin(it.t * 6)); break;
+        case 'raddome': o.material.opacity = 0.12 * Math.min(1, it.t) * Math.min(1, (it.life - it.t) / 2) * (0.7 + 0.3 * Math.sin(it.t * 4)); break;
       }
     }
+    for (let i = this.wrecks.length - 1; i >= 0; i--) {
+      const w = this.wrecks[i];
+      if (this._updateWreck(w, dt)) { this.scene.remove(w.root); this.wrecks.splice(i, 1); }
+    }
+    for (let i = this.burners.length - 1; i >= 0; i--) if (this._updateBurner(this.burners[i], dt)) this.burners.splice(i, 1);
+    for (let i = this.emitters.length - 1; i >= 0; i--) if (this._updateEmitter(this.emitters[i], dt)) this.emitters.splice(i, 1);
     for (let i = this.trails.length - 1; i >= 0; i--) {
       const tr = this.trails[i];
       if (!tr.alive) { this.trails.splice(i, 1); continue; }
@@ -429,6 +741,9 @@ export class Effects {
   dispose() {
     for (const it of this.items) this.scene.remove(it.obj);
     for (const s of this.scorches) this.scene.remove(s.obj);
+    for (const w of this.wrecks) this.scene.remove(w.root);
+    for (const r of this.rubbles) { this.scene.remove(r); r.dispose(); }
+    this.wrecks = []; this.burners = []; this.emitters = []; this.rubbles = [];
     this.smoke.dispose(this.scene);
     this.fire.dispose(this.scene);
     this.items = []; this.trails = []; this.scorches = [];

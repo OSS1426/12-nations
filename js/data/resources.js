@@ -8,6 +8,9 @@ export const STOCKS = [
   { id: 'food', name: 'Food', short: 'Food' },
   { id: 'oil', name: 'Oil', short: 'Oil' },
   { id: 'minerals', name: 'Minerals', short: 'Min' },
+  // Strategic stocks: shown once a nation mines or enriches uranium.
+  { id: 'uranium', name: 'Uranium ore', short: 'U ore', strategic: true },
+  { id: 'enriched', name: 'Enriched uranium', short: 'U-235', strategic: true },
 ];
 
 export const INDICES = [
@@ -19,13 +22,13 @@ export const INDICES = [
 ];
 
 // Display order for cost tags.
-export const COST_ORDER = ['treasury', 'minerals', 'oil', 'food', 'water'];
+export const COST_ORDER = ['treasury', 'minerals', 'oil', 'food', 'water', 'uranium', 'enriched'];
 
 export function formatCost(cost = {}) {
   return COST_ORDER.filter((k) => cost[k])
     .map((k) => {
       const v = cost[k] >= 10 ? Math.round(cost[k]) : Math.round(cost[k] * 10) / 10;
-      return k === 'treasury' ? `$${v}` : `${v} ${STOCKS.find((s) => s.id === k).short.toLowerCase()}`;
+      return k === 'treasury' ? `$${v}` : `${v} ${k === 'enriched' ? 'U-235' : STOCKS.find((s) => s.id === k).short.toLowerCase()}`;
     })
     .join(' · ');
 }

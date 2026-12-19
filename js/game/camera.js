@@ -21,6 +21,8 @@ export class CameraRig {
     this.follow = null;
     this.fly = null;
     this.keys = new Set();
+    this.shakes = [];
+    this.shakeOffset = new THREE.Vector3();
     this.setStrategy();
     window.addEventListener('keydown', (e) => { if (!e.target.closest('input,textarea')) this.keys.add(e.key.toLowerCase()); });
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
@@ -90,8 +92,17 @@ export class CameraRig {
     this.controls.update();
   }
 
+  // Earthquake: strength 0..1 at the camera, fading over `seconds`.
+  shake(strength, seconds = 2) {
+    if (strength < 0.02) return;
+    this.shakes.push({ a: Math.min(1.2, strength), t: 0, dur: seconds });
+    if (this.shakes.length > 6) this.shakes.shift();
+  }
+
   update(dt) {
     const c = this.controls;
+    this.camera.position.sub(this.shakeOffset); // undo last frame's jolt before the controls run
+    this.shakeOffset.set(0, 0, 0);
     if (this.follow) {
       const p = this.follow.getter();
       if (p) {
@@ -137,5 +148,18 @@ export class CameraRig {
       }
     }
     c.update(dt);
+    let amp = 0;
+    for (let i = this.shakes.length - 1; i >= 0; i--) {
+      const s = this.shakes[i];
+      s.t += dt;
+      if (s.t >= s.dur) { this.shakes.splice(i, 1); continue; }
+      amp += s.a * (1 - s.t / s.dur) ** 1.5;
+    }
+    if (amp > 0) {
+      const d = this.camera.position.distanceTo(c.target);
+      const k = amp * Math.min(6, 0.6 + d * 0.012);
+      this.shakeOffset.set((Math.random() - 0.5) * k, (Math.random() - 0.5) * k * 0.7, (Math.random() - 0.5) * k);
+      this.camera.position.add(this.shakeOffset);
+    }
   }
 }

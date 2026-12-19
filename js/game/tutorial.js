@@ -71,7 +71,7 @@ export class Tutorial {
       },
       {
         title: 'Build',
-        text: `Select your <b>Builder</b>, open the <b>Economy</b> tab and place a <b>Power plant</b>. The ring shows its footprint; green means it fits.`,
+        text: `Select your <b>Builder</b>, open the <b>Economy</b> tab and ${T('tap', 'click')} the <b>Power</b> tile (a power plant), then the ground. The ring shows its footprint; green means it fits. Hold a tile for its full details.`,
         start: () => { this.base = this.mine((e) => e.kind === 'building').length; },
         check: () => this.mine((e) => e.kind === 'building').length > this.base,
       },
@@ -101,7 +101,7 @@ export class Tutorial {
       },
       {
         title: 'Patrol',
-        text: `Select a unit, press ${icon('patrol')} <b>Patrol</b> and ${T('tap', 'click')} a point. It walks back and forth between there and where it stands, engaging enemies.`,
+        text: `Select a unit, press ${icon('patrol')} <b>Patrol</b> and ${T('tap', 'click')} a point. It loops between there and where it stands, engaging enemies, until you give it another order.`,
         check: () => this.mine((e) => e.order?.type === 'patrol').length > 0,
       },
       {

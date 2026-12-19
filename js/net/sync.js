@@ -14,8 +14,9 @@ const COMMANDS = {
   orderBuild: { own: [0] }, orderRepair: { own: [0, 1] }, cancelBuilding: { own: [0] },
   queueUnit: { own: [0] }, cancelQueued: { own: [0] }, queueResearch: { own: [0] }, setRally: { own: [0] },
   useAbility: { own: [0] }, trade: { seat: 0 }, surrender: { seat: 0 },
+  fullAttack: { seat: 0 }, recallAir: { seat: 0, ids: 1 }, hackAnswer: { seat: 0 },
 };
-const LAUNCHES = new Set(['ballistic', 'nuclear', 'mirv', 'slbm', 'cruise', 'torpedo']);
+const LAUNCHES = new Set(['ballistic', 'nuclear', 'mirv', 'slbm', 'cruise', 'torpedo', 'tomahawk', 'hpm', 'bm_salvo']);
 const r1 = (v) => Math.round(v * 10) / 10;
 const r2 = (v) => Math.round(v * 100) / 100;
 
@@ -65,7 +66,7 @@ export class HostSync {
     const out = [];
     for (const e of this.m.entities.values()) {
       const bits = (e.constructed ? 1 : 0) | (e.landed ? 2 : 0) | (e.dived ? 4 : 0) | (e.drop ? 8 : 0) | (e.moving ? 16 : 0)
-        | (e.carrier ? 32 : 0) | (e.working ? 64 : 0) | (e.kamikaze ? 128 : 0);
+        | (e.carrier ? 32 : 0) | (e.working ? 64 : 0) | (e.kamikaze ? 128 : 0) | (e.onDeck ? 256 : 0);
       out.push([e.id, e.defId, e.owner, r1(e.x), r1(e.z), r1(e.y), r2(e.heading), Math.round(e.hp), bits, e.targetId || 0, e.kind === 'building' && !e.constructed ? r2(e.progress) : 0]);
     }
     const pr = [];
@@ -103,6 +104,9 @@ export class HostSync {
       s: round(p.stocks, r1), r: round(p.rates, r2), pw: p.power, sh: [...p.shortages], st: r1(p.stability), po: r1(p.population),
       ix: round(p.indices, r1), it: round(p.indexTarget, r1), md: round(p.mods, (v) => Math.round(v * 1000) / 1000), up: p.upgrades,
       sa: p.stats, mi: p.military || 0, lo: p.low, al: p.alive, fa: p.fallen || null, kn: [...p.known.keys()],
+      fr: r1(p.frustration), hc: p.housing,
+      // the open hack question, without its answer
+      hk: p.hack ? { q: p.hack.q, o: p.hack.options, left: r1(p.hack.until - this.m.time) } : null,
     };
   }
 
@@ -115,6 +119,7 @@ export class HostSync {
     return {
       t: r2(m.time), e, pr, mine: this._mine(seat), me: this._player(m.players[seat]),
       al: m.players.map((p) => (p.alive ? 1 : 0)), fx,
+      hx: m.players.map((p) => Math.max(0, r1(p.hackedUntil - m.time))),
       ov: m.over ? (m.winner ? m.winner.index : -1) : null,
       st: m.over ? m.players.map((p) => p.stats) : null,
     };
@@ -182,6 +187,7 @@ export class ClientSync {
     this.link.send(0, 'cmd', [name, args]);
     if (name === 'setRally') { const b = this.m.get(args[0]); if (b) b.rally = { x: args[1], z: args[2] }; }
     if (name === 'stop') for (const id of args[0]) { const e = this.m.get(id); if (e) e.order = null; }
+    if (name === 'hackAnswer') this.m.local.hack = null;
     return { ok: true, ...pre };
   }
 
@@ -218,9 +224,11 @@ export class ClientSync {
         const ab = m.abilityFor(e, abId);
         if (!ab || ab.locked) return { ok: false, reason: 'Not available' };
         if (ab.cd > 0) return { ok: false, reason: `Ready in ${Math.ceil(ab.cd)}s` };
-        const a = afford(ab.cost);
+        const pts = Array.isArray(pt) ? pt : pt ? [pt] : [];
+        const n = ab.salvo ? Math.max(1, pts.length) : 1;
+        const a = afford(Object.fromEntries(Object.entries(ab.cost || {}).map(([k, v]) => [k, v * n])));
         if (a) return a;
-        if (ab.targeted && pt && Math.hypot(pt.x - e.x, pt.z - e.z) > ab.range) return { ok: false, reason: 'Out of range' };
+        if (ab.targeted && pts.some((q) => Math.hypot(q.x - e.x, q.z - e.z) > ab.range)) return { ok: false, reason: 'Out of range' };
         if (abId === 'unload' && !e.cargo?.length) return { ok: false, reason: 'No troops on board' };
         return { ok: true, pending: LAUNCHES.has(abId) };
       }
@@ -295,6 +303,7 @@ export class ClientSync {
       e.carrier = bits & 32 ? -1 : null;
       e.working = !!(bits & 64);
       e.kamikaze = !!(bits & 128);
+      e.onDeck = !!(bits & 256);
       e.targetId = tid || null;
       if (tid) { const t = m.get(tid); if (t) e.aim = { x: t.x, y: t.y, z: t.z }; }
     }
@@ -329,6 +338,8 @@ export class ClientSync {
       Object.assign(p.stocks, me.s);
       p.rates = me.r; p.power = me.pw; p.shortages = new Set(me.sh); p.stability = me.st; p.population = me.po;
       p.indices = me.ix; p.indexTarget = me.it; p.mods = me.md; p.upgrades = me.up; p.stats = me.sa; p.military = me.mi; p.low = me.lo || {};
+      p.frustration = me.fr || 0; p.housing = me.hc ?? p.housing;
+      p.hack = me.hk ? { q: me.hk.q, options: me.hk.o, until: m.time + me.hk.left, target: -1 } : null;
       for (const id of me.kn || []) {
         if (p.known.has(id)) continue;
         const b = m.get(id);
@@ -340,6 +351,7 @@ export class ClientSync {
       }
     }
     s.al.forEach((a, i) => { if (i !== m.local.index) m.players[i].alive = !!a; });
+    (s.hx || []).forEach((left, i) => { m.players[i].hackedUntil = left > 0 ? m.time + left : 0; });
 
     // missiles and shells
     const seenP = new Set();

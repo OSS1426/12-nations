@@ -1,3 +1,5 @@
+import { NUCLEAR } from './buildings.js';
+
 // Unit catalogue. Numbers are the Equal Mode baseline; Real Mode scales them
 // per nation (see nations.js -> unitModifiers). Every shot, launch and unit
 // has a cost so that war always drains the economy.
@@ -76,16 +78,20 @@ export const UNITS = {
   // ----------------------------------------------------------------- naval
   carrier: {
     name: 'Aircraft carrier', domain: 'sea', cat: 'Naval',
-    role: 'Floating airbase with strike missiles, SAMs and close-in guns. Launches jets and helicopters, refuels aircraft and carries up to 10 ground units.',
+    role: 'Floating airbase: Tomahawk salvos, SAMs and ABMs that engage 4 targets at once, and radar-guided CIWS guns. Holds up to 10 aircraft and 10 ground units.',
     hp: 6200, armor: 0.55, speed: 5, vision: 66, radar: 110, size: 2.2,
     weapons: [
       { kind: 'missile', range: 100, dmg: 120, rof: 0.35, salvo: 2, targets: 'gsa', shotCost: { treasury: 40, oil: 4 } },
-      { kind: 'sam', range: 85, dmg: 140, rof: 0.5, targets: 'am', shotCost: { treasury: 40, minerals: 5 } },
-      { kind: 'flak', range: 34, dmg: 18, rof: 4, targets: 'amb', shotCost: { treasury: 1 }, ciws: true },
+      { kind: 'sam', range: 85, dmg: 140, rof: 0.5, targets: 'am', shotCost: { treasury: 40, minerals: 5 }, multi: 4 },
+      { kind: 'abm', range: 100, dmg: 9999, rof: 0.3, targets: 'b', shotCost: { treasury: 300, minerals: 40 }, multi: 4 },
+      { kind: 'flak', range: 34, dmg: 18, rof: 6, targets: 'amb', shotCost: { treasury: 1 }, ciws: true },
+    ],
+    abilities: [
+      { id: 'tomahawk', name: 'Tomahawk salvo', range: 320, dmg: 260, splash: 9, cost: { treasury: 450, minerals: 60, oil: 20 }, cooldown: 40, targeted: true, salvo: 4, interval: 0.15, desc: 'Up to 4 cruise missiles at once, at one target or several' },
     ],
     cost: { treasury: 6200, minerals: 1200, oil: 500 }, build: 55, from: ['shipyard'],
     upkeep: { treasury: 3, oil: 0.3 }, oilUse: 0.5, airbase: true, launches: ['fighter', 'helicopter'],
-    cargo: 10,
+    cargo: 10, airCap: 10,
   },
   destroyer: {
     name: 'Destroyer', domain: 'sea', cat: 'Naval',
@@ -111,6 +117,18 @@ export const UNITS = {
       { id: 'cruise', name: 'Fire cruise missile', range: 170, dmg: 240, splash: 8, cost: { treasury: 450, minerals: 60, oil: 20 }, cooldown: 24, targeted: true, surfaced: true },
       { id: 'slbm_refit', name: 'Refit: ballistic missiles', upgrade: true, grants: 'slbm', cost: { treasury: 2400, minerals: 380, oil: 80 }, cooldown: 0, desc: 'One-time refit that adds an underwater ballistic missile launch' },
       { id: 'slbm', name: 'Launch ballistic missile', range: 520, dmg: 620, splash: 17, cost: { treasury: 1500, minerals: 240, oil: 80 }, cooldown: 45, targeted: true, locked: true },
+    ],
+  },
+  ssbn: {
+    name: 'Nuclear submarine', domain: 'sea', cat: 'Strategic',
+    role: 'Big, quiet ballistic-missile submarine. Fires up to 6 ballistic missiles at once from under water, plus one nuclear missile every 30 minutes. One per nation.',
+    hp: 2600, armor: 0.4, speed: 6.5, vision: 42, stealth: 0.2, size: 1.7, unique: true,
+    weapon: { kind: 'torpedo', range: 46, dmg: 170, rof: 0.15, targets: 's', shotCost: { treasury: 60, minerals: 8 } },
+    cost: { treasury: 14000, minerals: 1800, oil: 400 }, build: 70, from: ['shipyard'],
+    upkeep: { treasury: 3, oil: 0.1 }, oilUse: 0.15, nuclear: { ...NUCLEAR, name: 'Nuclear missile', range: 900, underwater: true },
+    abilities: [
+      { id: 'dive', name: 'Dive', offName: 'Surface', toggle: true, cost: {}, cooldown: 3, desc: 'Submerged: almost undetectable' },
+      { id: 'bm_salvo', name: 'Ballistic salvo', range: 720, dmg: 620, splash: 17, cost: { treasury: 1500, minerals: 240, oil: 80 }, cooldown: 150, targeted: true, salvo: 6, interval: 0.35, desc: 'Up to 6 ballistic missiles at once, at one target or several' },
     ],
   },
   supply_ship: {
@@ -217,6 +235,8 @@ export const PROJECTILES = {
   abm: { speed: 140, homing: true, camera: true, interceptor: true },
   mirv: { speed: 70, arc: 0.45, camera: true, interceptable: 'b' },
   warhead: { speed: 80, arc: 0.05, camera: false, interceptable: 'b' },
+  // hypersonic: very fast, weaves as it flies, and nothing can intercept it
+  hpm: { speed: 150, hpm: true, arc: 0.1, camera: true },
 };
 
 // Weapons and abilities as arrays, whichever way a unit or building lists them.

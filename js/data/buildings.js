@@ -2,11 +2,19 @@
 // produce: resources added per second at full power.
 // index: bonus to a national index while the building stands.
 
+// Nuclear strikes need enriched uranium, and each launcher can fire one every 30 minutes.
+export const NUCLEAR_COOLDOWN = 1800;
+export const NUCLEAR = { id: 'nuclear', name: 'Nuclear strike', range: 900, dmg: 5000, splash: 55, cost: { treasury: 15000, minerals: 1200, oil: 300, enriched: 100 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 25, nuke: true };
+
+// Limits per nation.
+export const MAX_BUILDINGS = 50;
+export const MAX_POPULATION = 500;
+
 export const BUILDINGS = {
   capitol: {
     name: 'Capitol', cat: 'Core', radius: 7, hp: 3800, armor: 0.4, vision: 55,
     role: 'Seat of government. Collects taxes and has an airstrip for refuelling. Lose it and your nation falls.',
-    cost: { treasury: 0 }, build: 1, power: -10, buildable: false, airbase: true,
+    cost: { treasury: 0 }, build: 1, power: -10, buildable: false, airbase: true, housing: 150,
     produces: ['builder'],
   },
   power_plant: {
@@ -33,6 +41,28 @@ export const BUILDINGS = {
     cost: { treasury: 650, minerals: 40 }, build: 16, power: -7,
     produce: { minerals: 2.6 },
   },
+  uranium_mine: {
+    name: 'Uranium mine', cat: 'Strategic', radius: 5, hp: 1000, armor: 0.25, vision: 26,
+    role: 'Digs uranium ore for the enrichment plant.',
+    cost: { treasury: 2500, minerals: 400 }, build: 30, power: -10,
+    produce: { uranium: 0.5 },
+  },
+  enrichment: {
+    name: 'Enrichment plant', cat: 'Strategic', radius: 6, hp: 1800, armor: 0.4, vision: 26,
+    role: 'Spins uranium ore into weapons-grade uranium for nuclear missiles. Uses a lot of power.',
+    cost: { treasury: 6000, minerals: 900, oil: 200 }, build: 45, power: -30,
+    convert: { from: { uranium: 0.5 }, to: { enriched: 0.1 } },
+  },
+  house: {
+    name: 'House', cat: 'Society', radius: 3, hp: 450, armor: 0.1, vision: 18,
+    role: 'Homes for 25 people: more taxes, more mouths to feed.',
+    cost: { treasury: 350, minerals: 50 }, build: 10, power: -1, housing: 25, homes: true,
+  },
+  complex: {
+    name: 'Residential complex', cat: 'Society', radius: 6, hp: 2400, armor: 0.3, vision: 24,
+    role: 'Apartment towers for 100 people.',
+    cost: { treasury: 4200, minerals: 800, oil: 60 }, build: 36, power: -6, housing: 100, homes: true,
+  },
   army_base: {
     name: 'Army base', cat: 'Military', radius: 6, hp: 1500, armor: 0.3, vision: 34,
     role: 'Trains soldiers, builders, carriers and drones.',
@@ -49,7 +79,7 @@ export const BUILDINGS = {
     name: 'Shipyard', cat: 'Military', radius: 7, hp: 1800, armor: 0.3, vision: 36, coastal: true,
     role: 'Builds the navy. Must touch the sea.',
     cost: { treasury: 1600, minerals: 360 }, build: 30, power: -12,
-    produces: ['corvette', 'destroyer', 'submarine', 'landing_ship', 'supply_ship', 'carrier'],
+    produces: ['corvette', 'destroyer', 'submarine', 'landing_ship', 'supply_ship', 'carrier', 'ssbn'],
   },
   airbase: {
     name: 'Airbase', cat: 'Military', radius: 8, hp: 1800, armor: 0.3, vision: 36,
@@ -81,8 +111,9 @@ export const BUILDINGS = {
     abilities: [
       { id: 'ballistic', name: 'Conventional strike', range: 900, dmg: 800, splash: 20, cost: { treasury: 1800, minerals: 280, oil: 90 }, cooldown: 45, targeted: true },
       { id: 'mirv', name: 'MIRV strike', range: 900, dmg: 520, splash: 15, warheads: 6, spread: 26, cost: { treasury: 3400, minerals: 520, oil: 140 }, cooldown: 75, targeted: true, desc: 'Our heaviest conventional missile: 6 warheads split before impact' },
+      { id: 'hpm', name: 'HPM hypersonic', range: 900, dmg: 450, splash: 11, cost: { treasury: 3000 }, cooldown: 60, targeted: true, salvo: 4, interval: 3, desc: 'Very fast and manoeuvring: cannot be intercepted. Up to 4 in a row, 3 s apart' },
     ],
-    nuclear: { id: 'nuclear', name: 'Nuclear strike', range: 900, dmg: 5000, splash: 55, cost: { treasury: 9000, minerals: 900, oil: 200 }, cooldown: 180, targeted: true, stabilityHit: 25 },
+    nuclear: NUCLEAR,
   },
   hospital: {
     name: 'Hospital', cat: 'Society', radius: 5, hp: 800, armor: 0.1, vision: 24,
@@ -95,6 +126,9 @@ export const BUILDINGS = {
     role: 'Raises education: better accuracy and faster building. Research weapon upgrades here.',
     cost: { treasury: 1100, minerals: 120 }, build: 20, power: -7,
     upkeep: { treasury: 1.6 }, index: { education: 14 }, research: ['munitions', 'guidance', 'armor'],
+    abilities: [
+      { id: 'hack', name: 'Hack', cost: { treasury: 800 }, cooldown: 120, desc: 'Answer a question about a rival correctly to cut their power plants and blind their air defence for 1 minute' },
+    ],
   },
   stadium: {
     name: 'Stadium', cat: 'Society', radius: 6, hp: 900, armor: 0.1, vision: 24,

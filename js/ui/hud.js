@@ -6,16 +6,40 @@ import * as THREE from 'three';
 import { icon, esc, fmt } from './icons.js';
 import { STOCKS, INDICES, MARKET, TRADE_LOT, formatCost } from '../data/resources.js';
 import { UNITS } from '../data/units.js';
-import { BUILDINGS, BUILDABLE, RESEARCH, researchCost, researchTime } from '../data/buildings.js';
+import { BUILDINGS, BUILDABLE, RESEARCH, researchCost, researchTime, MAX_BUILDINGS, MAX_POPULATION } from '../data/buildings.js';
 import { WORLD_SIZE, GRID } from '../game/world.js';
+import { hackable } from '../game/match.js';
 
 const HALF = WORLD_SIZE / 2;
 const BUILD_GROUPS = ['Economy', 'Military', 'Defence', 'Strategic', 'Society'];
+const GROUP_ICONS = { Economy: 'treasury', Military: 'army', Defence: 'abm_site', Strategic: 'nuke', Society: 'pop' };
+// Short labels for icon tiles; the full name and details are in the tooltip.
+const SHORT = {
+  power_plant: 'Power', farm_water: 'Farms', oil_derrick: 'Oil', mine: 'Mine', uranium_mine: 'U mine', enrichment: 'Enrich', house: 'House',
+  complex: 'Complex', army_base: 'Army', factory: 'Factory', shipyard: 'Shipyard', airbase: 'Airbase', radar: 'Radar', sam_site: 'SAM',
+  abm_site: 'ABM', missile_base: 'Silo', hospital: 'Hospital', university: 'Univ.', stadium: 'Stadium', transit_hub: 'Transit',
+  builder: 'Builder', soldiers: 'Soldiers', tank: 'Tank', aa_gun: 'AA', apc: 'APC', rocket_artillery: 'Rockets', repair_medic: 'Medic',
+  missile_launcher: 'Launcher', carrier: 'Carrier', destroyer: 'Destroyer', submarine: 'Sub', ssbn: 'SSBN', supply_ship: 'Supply',
+  corvette: 'Corvette', landing_ship: 'Landing', fighter: 'Fighter', helicopter: 'Heli', tanker: 'Tanker', aewc: 'AEW&C',
+  airlifter: 'Airlift', drone: 'Drone', stealth_bomber: 'Bomber',
+};
+const AB_ICON = {
+  ballistic: 'ballistic', slbm: 'ballistic', bm_salvo: 'salvo', cruise: 'cruise', tomahawk: 'tomahawk', hpm: 'hpm', mirv: 'mirv', torpedo: 'torpedo',
+  nuclear: 'nuke', dive: 'dive', slbm_refit: 'research', deploy: 'deploy', airdrop: 'deploy', unload: 'cargo', hack: 'hack', guns: 'guns',
+};
+const AB_SHORT = {
+  ballistic: 'Ballistic', slbm: 'SLBM', bm_salvo: 'Salvo', cruise: 'Cruise', tomahawk: 'Tomahawk', hpm: 'HPM', mirv: 'MIRV', torpedo: 'Torpedo',
+  nuclear: 'Nuke', dive: 'Dive', slbm_refit: 'Refit', deploy: 'Deploy', airdrop: 'Airdrop', unload: 'Unload', hack: 'Hack', guns: 'Guns',
+};
+const fmtTime = (s) => (s >= 90 ? `${Math.floor(s / 60)}:${String(Math.ceil(s % 60) % 60).padStart(2, '0')}` : `${Math.ceil(s)}s`);
+const kfmt = (v) => (v >= 10000 ? `${Math.round(v / 1000)}k` : v >= 1000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${Math.round(v)}`);
+// The money part of a cost, plus a mark when it also needs enriched uranium.
+const shortCost = (c = {}) => `${c.treasury ? `$${kfmt(c.treasury)}` : ''}${c.enriched ? ' +U' : ''}`;
 const tmpV = new THREE.Vector3();
 
 export class HUD {
-  constructor({ root, overlay, match, ctrl, rig, planner, camera, onQuit, onRematch, sound = null, tutorial = null }) {
-    Object.assign(this, { root, overlay, m: match, ctrl, rig, planner, camera, onQuit, onRematch, sound, tutorial });
+  constructor({ root, overlay, match, ctrl, rig, planner, camera, onQuit, onRematch, onSave = null, onExitYes = null, sound = null, tutorial = null }) {
+    Object.assign(this, { root, overlay, m: match, ctrl, rig, planner, camera, onQuit, onRematch, onSave, onExitYes, sound, tutorial });
     this.panel = null;
     this.tags = new Map();
     this.t = 0;
@@ -51,6 +75,8 @@ export class HUD {
         <button data-act="panel" data-panel="plan" id="planBtn">${icon('plan')}<span>Plan</span></button>
         <button data-act="panel" data-panel="hotspots">${icon('hotspot')}<span>Hotspots</span><i class="badge" id="hotBadge" hidden></i></button>
         <button data-act="army">${icon('army')}<span>Army</span></button>
+        <button data-act="fullattack" class="danger" id="fullBtn">${icon('full')}<span>Full attack</span></button>
+        <button data-act="recall">${icon('recall')}<span>Recall air</span></button>
         <button data-act="home">${icon('home')}<span>Capitol</span></button>
       </nav>
       <aside class="side" id="side" hidden></aside>
@@ -58,6 +84,7 @@ export class HUD {
       <div class="stack">
         <div class="banner" id="followbar" hidden></div>
         <div class="modebar" id="modebar" hidden></div>
+        <div class="picker" id="picker" hidden></div>
         <div class="banner plan" id="planbanner" hidden>${icon('plan')}<span>Planning: orders become steps. Press <b>Command</b> to launch them.</span><button class="btn ghost" data-act="panel" data-panel="plan">Plan</button></div>
         <div class="toasts" id="toasts" aria-live="polite"></div>
       </div>
@@ -65,6 +92,7 @@ export class HUD {
       <section class="sel" id="sel" hidden></section>
       <div class="minimap" id="mmwrap"><canvas id="mm" width="200" height="200" aria-label="Target Map"></canvas><span>Target Map</span></div>
       <div class="coach" id="coach" hidden></div>
+      <div class="hackbox" id="hackbox" hidden></div>
       <div class="modal" id="modal" hidden></div>
     </div>`;
     const $ = (id) => this.root.querySelector(`#${id}`);
@@ -72,6 +100,7 @@ export class HUD {
       res: $('res'), stab: $('stab'), clock: $('clock'), side: $('side'), inflight: $('inflight'), toasts: $('toasts'),
       followbar: $('followbar'), modebar: $('modebar'), planbanner: $('planbanner'), sel: $('sel'), mm: $('mm'),
       modal: $('modal'), hotBadge: $('hotBadge'), planBtn: $('planBtn'), camfab: $('camfab'), coach: $('coach'),
+      picker: $('picker'), hackbox: $('hackbox'),
     };
     this.mmBase = this.m.world.minimapImage(200);
     this.fogCanvas = document.createElement('canvas');
@@ -81,6 +110,7 @@ export class HUD {
 
   bind() {
     this._click = (e) => {
+      if (this.held) { const h = this.held; this.held = null; if (h.contains(e.target)) return; }
       const b = e.target.closest('[data-act]');
       if (!b || !this.root.contains(b)) return;
       this.sound?.ui('click');
@@ -90,6 +120,22 @@ export class HUD {
     this._press = (e) => { this.pressing = e.type === 'pointerdown'; };
     this.root.addEventListener('pointerdown', this._press);
     window.addEventListener('pointerup', this._press);
+    // Press and hold a button to read its full description (phones have no hover).
+    this._hold = (e) => {
+      clearTimeout(this.holdT);
+      this.hideTip();
+      const t = e.target.closest('.tile, .act, .rail button, .pill');
+      if (!t || !t.title || !this.root.contains(t)) return;
+      const x0 = e.clientX, y0 = e.clientY;
+      this.holdMove = (ev) => { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 10) clearTimeout(this.holdT); };
+      window.addEventListener('pointermove', this.holdMove, { passive: true });
+      this.holdT = setTimeout(() => { this.held = t; this.showTip(t); }, 480);
+    };
+    this._unhold = () => { clearTimeout(this.holdT); window.removeEventListener('pointermove', this.holdMove); };
+    this.root.addEventListener('pointerdown', this._hold);
+    window.addEventListener('pointerup', this._unhold);
+    window.addEventListener('pointercancel', this._unhold);
+    this.root.addEventListener('contextmenu', (e) => { if (e.target.closest('.tile, .act, .rail button, .pill')) e.preventDefault(); });
 
     const mm = this.el.mm;
     const mmPoint = (e) => {
@@ -117,6 +163,7 @@ export class HUD {
     this.m.addEventListener('net-lost', (e) => this.lostModal(e.detail?.reason));
     this.ctrl.addEventListener('selection', () => this.renderSel(true));
     this.ctrl.addEventListener('mode', () => this.renderMode());
+    this.ctrl.addEventListener('pick-weapon', (e) => this.renderPicker(e.detail));
     this.ctrl.addEventListener('toast', (e) => this.toast(e.detail));
     this.ctrl.addEventListener('launched', (e) => {
       const pr = e.detail;
@@ -140,7 +187,32 @@ export class HUD {
     this.rig.onFollowChange = (f) => this.renderFollow(f);
   }
 
+  showTip(el) {
+    this.hideTip();
+    const tip = document.createElement('div');
+    tip.className = 'tip';
+    tip.textContent = el.title;
+    document.body.appendChild(tip);
+    const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    const x = Math.max(6, Math.min(window.innerWidth - w - 6, r.left + r.width / 2 - w / 2));
+    const y = r.top - h - 8 > 4 ? r.top - h - 8 : Math.min(window.innerHeight - h - 4, r.bottom + 8);
+    tip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+    this.tipEl = tip;
+    this.tipT = setTimeout(() => this.hideTip(), 3200);
+  }
+
+  hideTip() {
+    clearTimeout(this.tipT);
+    this.tipEl?.remove();
+    this.tipEl = null;
+  }
+
   dispose() {
+    this.hideTip();
+    clearTimeout(this.holdT);
+    window.removeEventListener('pointerup', this._unhold);
+    window.removeEventListener('pointercancel', this._unhold);
+    this.root.removeEventListener('pointerdown', this._hold);
     this.root.removeEventListener('click', this._click);
     this.root.removeEventListener('pointerdown', this._press);
     window.removeEventListener('pointerup', this._press);
@@ -173,6 +245,26 @@ export class HUD {
       case 'cancelq': m.cancelQueued(+d.id, +d.i); this.renderSel(true); break;
       case 'cancelsite': { const r = m.cancelBuilding(+d.id); toastIf(r); if (r?.ok) ctrl.clearSelection(); break; }
       case 'ability': ctrl.beginAbility(+d.id, d.ab); break;
+      case 'pickw': if (d.w === 'cancel') { ctrl.pendingAttack = null; this.renderPicker(null); } else ctrl.finishAttack(d.w === 'auto' ? null : d.w); break;
+      case 'firesalvo': ctrl.fireSalvo(false); break;
+      case 'fillsalvo': ctrl.fireSalvo(true); break;
+      case 'fullattack': if (!m.local.alive) break; ctrl.beginFullAttack(); break;
+      case 'recall': {
+        const air = ctrl.ownUnits().filter((u) => u.domain === 'air');
+        const r = m.recallAir(m.local.index, air.map((u) => u.id));
+        if (r && r.ok === false && r.reason) this.toast({ text: r.reason, kind: 'warn' });
+        break;
+      }
+      case 'hackans': {
+        const h = m.local.hack;
+        if (!h) break;
+        this.hackDone = h.q;
+        const r = m.hackAnswer(m.local.index, +d.v);
+        toastIf(r);
+        this.renderHack();
+        break;
+      }
+      case 'save': { const ok = this.onSave?.(); this.toast({ text: ok ? 'Game saved on this device' : 'Could not save the game', kind: ok ? 'good' : 'warn' }); this.pauseModal(); break; }
       case 'seltype': ctrl.select(ctrl.ownSelected().filter((e) => e.defId === d.def).map((e) => e.id)); break;
       case 'cancelmode': ctrl.cancelMode(); break;
       case 'exitcam': this.rig.stopFollow(); break;
@@ -202,6 +294,8 @@ export class HUD {
       case 'quit': this.closeModal(); this.onQuit?.(); break;
       case 'rematch': this.closeModal(); this.onRematch?.(); break;
       case 'closemodal': this.closeModal(); break;
+      case 'exit-no': this.closeModal(); if (!m.multiplayer) m.paused = false; break;
+      case 'exit-yes': this.closeModal(); this.onExitYes?.(); break;
       case 'manual': this.manualModal(); break;
       case 'manual-ok': this.closeModal(); try { localStorage.setItem('12n-tutorial', '1'); } catch { /* storage unavailable */ } if (!m.multiplayer) m.paused = false; break;
       case 'sound': this.sound?.toggle(); this.pauseModal(); break;
@@ -244,6 +338,7 @@ export class HUD {
       this.renderInflight();
       this.sideT = (this.sideT || 0) + 1;
       if (this.panel && this.panel !== 'plan' && !this.pressing && this.sideT % 2 === 0) this.renderSide();
+      this.renderHack();
       const hs = this.m.getHotspots();
       this.el.hotBadge.hidden = !hs.length;
       this.el.hotBadge.textContent = hs.length;
@@ -266,6 +361,12 @@ export class HUD {
         pill.classList.toggle('bad', p.power.ratio < 1 && !lvl);
         continue;
       }
+      if (k === 'uranium' || k === 'enriched') {
+        // only once the nation mines or enriches uranium
+        const show = (p.stocks[k] || 0) > 0.05 || Math.abs(p.rates[k] || 0) > 0.001;
+        pill.hidden = !show;
+        if (!show) continue;
+      }
       b.textContent = fmt(p.stocks[k]);
       const r = p.rates[k] || 0;
       s.textContent = `${r >= 0 ? '+' : '−'}${Math.abs(r) >= 10 ? Math.round(Math.abs(r)) : Math.abs(r).toFixed(1)}/s`;
@@ -273,7 +374,7 @@ export class HUD {
       pill.classList.toggle('bad', p.shortages.has(k) && !lvl);
     }
     const stab = Math.round(p.stability);
-    this.el.stab.textContent = `Stability ${stab}%`;
+    this.el.stab.textContent = `Stability ${stab}% · Pop ${Math.round(p.population)}/${Math.max(15, Math.round(p.housing || 0))}${this.m.isHacked(p.index) ? ' · HACKED' : ''}`;
     this.el.stab.className = stab < 35 ? 'bad' : stab < 55 ? 'warn' : '';
     const t = Math.floor(this.m.time);
     this.el.clock.textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
@@ -356,6 +457,8 @@ export class HUD {
     if (one) {
       sig += `|${one.constructed}|${(one.queue || []).map((q) => q.defId || q.research).join('.')}|${(one.jobs || []).join('.')}|${one.order?.buildingId}`;
       sig += `|${one.abilities.map((a) => `${a.id}${a.cd > 0}${a.locked}`).join('.')}|${one.dived}|${one.cargo?.length}|${one.flares}`;
+      if (one.def.airCap) sig += `|air${this.m.airOnBoard(one)}`;
+      if (one.def.builder) sig += `|b${this.m.buildingCount(p.index)}`;
       if (one.owner === p.index) {
         const items = one.def.builder ? BUILDABLE.map((id) => BUILDINGS[id].cost) : (one.def.produces || one.def.launches || []).map((id) => this.m.unitCost(p.index, id));
         sig += `|${items.map((c) => (affordable(c) ? 1 : 0)).join('')}|${one.abilities.map((a) => (affordable(a.cost) ? 1 : 0)).join('')}`;
@@ -393,7 +496,8 @@ export class HUD {
     });
     box.querySelectorAll('[data-cd]').forEach((el) => {
       const ab = this.m.abilityFor(one, el.dataset.cd);
-      el.textContent = ab && ab.cd > 0 ? `Ready in ${Math.ceil(ab.cd)}s` : ab?.toggle ? '' : 'Ready';
+      el.textContent = ab && ab.cd > 0 ? fmtTime(ab.cd) : '';
+      el.parentElement.classList.toggle('cool', !!(ab && ab.cd > 0));
     });
   }
 
@@ -412,22 +516,27 @@ export class HUD {
     return `<small class="cost">${esc(formatCost(cost))}${extra}</small>`;
   }
 
+  // Weapons and abilities as icon tiles: a short label, the price in money,
+  // and a countdown while reloading. Full details are in the tooltip.
   abilityBtn(e, ab) {
     const ok = this.m.canAfford(this.m.local, ab.cost);
     const id = ab.id;
-    const ico = id === 'nuclear' ? 'nuke' : id === 'deploy' || id === 'airdrop' ? 'deploy' : id === 'unload' ? 'cargo' : id === 'dive' ? 'dive' : ab.upgrade ? 'research' : 'missile';
-    const name = ab.toggle && e.dived ? ab.offName : ab.name;
-    const cost = Object.keys(ab.cost || {}).length ? this.costTag(ab.cost) : '';
-    return `<button class="act ${id === 'nuclear' ? 'danger' : ab.toggle || id === 'unload' ? '' : 'primary'} ${ok ? '' : 'poor'}" data-act="ability" data-id="${e.id}" data-ab="${id}" title="${esc(ab.desc || '')}">
-      ${icon(ico)}<span><b>${esc(name)}</b>${cost}<small data-cd="${id}"></small></span></button>`;
+    const name = ab.toggle && e.dived ? ab.offName : AB_SHORT[id] || ab.name;
+    const per = ab.salvo ? ` each (up to ${ab.salvo})` : '';
+    const tip = [ab.toggle && e.dived ? ab.offName : ab.name, ab.desc, Object.keys(ab.cost || {}).length ? `${formatCost(ab.cost)}${per}` : '', ab.range ? `Range ${ab.range}` : '', ab.cooldown >= 60 ? `Reload ${fmtTime(ab.cooldown)}` : '']
+      .filter(Boolean).join(' · ');
+    return `<button class="tile ab ${ab.nuke ? 'danger' : ab.toggle || id === 'unload' ? '' : 'primary'} ${ok ? '' : 'poor'}" data-act="ability" data-id="${e.id}" data-ab="${id}" title="${esc(tip)}" aria-label="${esc(tip)}">
+      ${icon(AB_ICON[id] || 'missile')}<b>${esc(name)}${ab.salvo ? `<i>×${ab.salvo}</i>` : ''}</b><small class="price">${shortCost(ab.cost)}</small><small class="cd" data-cd="${id}"></small></button>`;
   }
 
   orderBtns(units) {
-    const fighting = units.some((u) => u.weapons.length);
+    const fighting = units.some((u) => u.weapons.length || this.m.strikeAbilities(u).length);
+    const air = units.some((u) => u.domain === 'air');
     const md = this.ctrl.mode?.type === 'order' ? this.ctrl.mode.order : null;
     return `<button class="act sq ${md === 'move' ? 'on' : ''}" data-act="order" data-kind="move" title="Move: tap the destination">${icon('move')}<span><b>Move</b></span></button>
-      ${fighting ? `<button class="act sq ${md === 'attack' ? 'on' : ''}" data-act="order" data-kind="attack" title="Attack: tap an enemy or an area to fight through">${icon('attack')}<span><b>Attack</b></span></button>` : ''}
-      <button class="act sq ${md === 'patrol' ? 'on' : ''}" data-act="order" data-kind="patrol" title="Patrol between here and the point you tap">${icon('patrol')}<span><b>Patrol</b></span></button>
+      ${fighting ? `<button class="act sq ${md === 'attack' ? 'on' : ''}" data-act="order" data-kind="attack" title="Attack: tap an enemy or an area. Launchers and submarines fire their missiles">${icon('attack')}<span><b>Attack</b></span></button>` : ''}
+      <button class="act sq ${md === 'patrol' ? 'on' : ''}" data-act="order" data-kind="patrol" title="Patrol: loops between here and the point you tap until you give another order">${icon('patrol')}<span><b>Patrol</b></span></button>
+      ${air ? `<button class="act sq" data-act="recall" title="Back to the nearest airbase or carrier with room, and stay parked to save fuel">${icon('recall')}<span><b>Base</b></span></button>` : ''}
       <button class="act sq" data-act="stop" title="Stop">${icon('stop')}<span><b>Stop</b></span></button>`;
   }
 
@@ -447,6 +556,9 @@ export class HUD {
     stats.push(`Vision ${e.vision}`);
     if (e.radar) stats.push(`Radar ${e.radar}`);
     if (e.cargo) stats.push(`Cargo ${e.cargo.length}/${e.cargoCap}`);
+    if (d.airCap) stats.push(`Aircraft ${this.m.airOnBoard(e)}/${d.airCap}`);
+    if (d.housing) stats.push(`Homes ${d.housing}`);
+    if (d.convert) stats.push(`Ore → U-235`);
     if (d.power > 0) stats.push(`Supplies ${d.power} MW`);
     if (d.power < 0) stats.push(`Uses ${-d.power} MW`);
     if (d.upkeep) stats.push(`Upkeep ${formatCost(d.upkeep)}/s`);
@@ -471,23 +583,27 @@ export class HUD {
           return `<span class="qchip jobchip" data-id="${id}"><i></i><span>${i === 0 ? '▶ ' : `${i + 1}. `}${esc(b.def.name)}${b.constructed ? ' (repair)' : ''}</span>${b.constructed ? '' : `<button class="mini" data-act="cancelsite" data-id="${id}" aria-label="Cancel construction">${icon('close')}</button>`}</span>`;
         }).join('')}</div>`;
       }
-      h += `<div class="grid-title">Build <small>Pick a building, then tap inside your territory. More sites join the builder's job list.</small></div>`;
-      h += `<div class="tabs">${BUILD_GROUPS.map((g) => `<button class="tab ${this.buildTab === g ? 'on' : ''}" data-act="buildtab" data-tab="${g}">${g}</button>`).join('')}</div><div class="bgroup">`;
+      const nb = this.m.buildingCount(p.index);
+      h += `<div class="grid-title">Build <small class="${nb >= MAX_BUILDINGS ? 'bad' : ''}">${nb}/${MAX_BUILDINGS}</small></div>`;
+      h += `<div class="tabs icons">${BUILD_GROUPS.map((g) => `<button class="tab ${this.buildTab === g ? 'on' : ''}" data-act="buildtab" data-tab="${g}" title="${g}" aria-label="${g}">${icon(GROUP_ICONS[g])}<span>${g}</span></button>`).join('')}</div><div class="tiles">`;
       h += BUILDABLE.filter((id) => BUILDINGS[id].cat === this.buildTab).map((id) => {
         const b = BUILDINGS[id];
-        const ok = this.m.canAfford(p, b.cost);
-        return `<button class="item ${ok ? '' : 'poor'}" data-act="place" data-def="${id}" title="${esc(b.role)}"><b>${esc(b.name)}</b>${this.costTag(b.cost)}</button>`;
+        const ok = this.m.canAfford(p, b.cost) && nb < MAX_BUILDINGS;
+        const tip = `${b.name}: ${b.role} · ${formatCost(b.cost)} · ${b.build}s${b.power ? ` · ${b.power > 0 ? '+' : ''}${b.power} MW` : ''}${b.housing ? ` · homes for ${b.housing}` : ''}`;
+        return `<button class="tile ${ok ? '' : 'poor'}" data-act="place" data-def="${id}" title="${esc(tip)}" aria-label="${esc(tip)}">${icon(id)}<b>${esc(SHORT[id] || b.name)}</b><small class="price">${shortCost(b.cost)}</small></button>`;
       }).join('');
       h += '</div>';
     }
     const produces = e.kind === 'building' ? d.produces : d.launches;
     if (produces && (e.kind === 'unit' || e.constructed)) {
-      h += `<div class="grid-title">Produce <small>${e.kind === 'building' ? 'Tap the map to set a rally point' : 'Launches from the deck'}</small></div><div class="bgroup">`;
+      h += `<div class="grid-title">Produce <small>${e.kind === 'building' ? 'Tap the map: rally point' : 'From the deck'}</small></div><div class="tiles">`;
       h += produces.map((id) => {
         const u = UNITS[id];
         const cost = this.m.unitCost(p.index, id);
-        const ok = this.m.canAfford(p, cost);
-        return `<button class="item ${ok ? '' : 'poor'}" data-act="queue" data-id="${e.id}" data-def="${id}" title="${esc(u.role)}"><b>${esc(u.name)}</b>${this.costTag(cost, ` · ${u.build}s`)}</button>`;
+        const limit = this.m.unitLimit(e, id);
+        const ok = this.m.canAfford(p, cost) && !limit;
+        const tip = `${u.name}: ${u.role} · ${formatCost(cost)} · ${u.build}s${limit ? ` · ${limit}` : ''}`;
+        return `<button class="tile ${ok ? '' : 'poor'}" data-act="queue" data-id="${e.id}" data-def="${id}" title="${esc(tip)}" aria-label="${esc(tip)}">${icon(id)}<b>${esc(SHORT[id] || u.name)}</b><small class="price">${shortCost(cost)}</small></button>`;
       }).join('');
       h += '</div>';
     }
@@ -506,7 +622,7 @@ export class HUD {
       h += '</div>';
     }
     if (e.queue?.length) {
-      h += `<div class="queue">${e.queue.map((q, i) => `<button class="qchip" data-act="cancelq" data-id="${e.id}" data-i="${i}" title="Cancel (${q.t > 0 ? '80' : '100'}% refund)"><i></i><span>${esc(q.research ? RESEARCH[q.research].name : UNITS[q.defId].name)}</span>${icon('close')}</button>`).join('')}</div>`;
+      h += `<div class="queue">${e.queue.map((q, i) => `<button class="qchip" data-act="cancelq" data-id="${e.id}" data-i="${i}" title="Cancel (${q.t > 0 ? '80' : '100'}% refund)"><i></i>${q.research ? icon('research') : icon(q.defId)}<span>${esc(q.research ? RESEARCH[q.research].name : SHORT[q.defId] || UNITS[q.defId].name)}</span>${icon('close')}</button>`).join('')}</div>`;
     }
     if (e.kind === 'building' && !e.constructed) h += '<p class="hint">Select a builder and tap this site to keep building it.</p>';
     return h;
@@ -551,6 +667,9 @@ export class HUD {
         <div><small>Military</small><b>${fmt(p.military || 0)}</b></div>
         <div><small>Electricity</small><b class="${p.power.ratio < 1 ? 'bad' : ''}">${Math.round(p.power.ratio * 100)}%</b></div>
       </div>
+      <p class="stats">${icon('pop')} Population ${Math.round(p.population)} · homes for ${Math.max(15, Math.round(p.housing || 0))} (max ${MAX_POPULATION}). Build houses and residential complexes to grow.</p>
+      ${p.frustration > 1 ? `<p class="alert">Homes were destroyed: the people are frustrated (${Math.round(p.frustration)}%). Morale is down and new units take longer.</p>` : ''}
+      ${this.m.isHacked(p.index) ? '<p class="alert">Cyber attack: power plants are down and air defence is blind.</p>' : ''}
       ${short.length ? `<p class="alert">Shortage: ${short.map((k) => esc(STOCKS.find((s) => s.id === k)?.name || k)).join(', ')}. Morale and output are falling.</p>` : ''}
       <div class="indices">${INDICES.map((ix) => {
         const v = p.indices[ix.id], t = p.indexTarget[ix.id] ?? v;
@@ -621,13 +740,47 @@ export class HUD {
     const bar = this.el.modebar;
     if (!md) { bar.hidden = true; this.renderSel(true); return; }
     bar.hidden = false;
+    const salvo = md.type === 'ability' && md.ab.salvo > 1 && !this.planner.active;
     const text = md.type === 'place' ? `Place ${esc(BUILDINGS[md.defId].name)}`
       : md.type === 'order' ? { move: 'Tap destination', attack: 'Tap target or area', patrol: 'Tap patrol point' }[md.order]
-        : `${esc(md.ab.name)}: tap target`;
-    const ico = md.type === 'place' ? 'build' : md.type === 'order' ? (md.order === 'move' ? 'move' : md.order === 'patrol' ? 'patrol' : 'target') : 'target';
+        : md.type === 'full' ? 'Full attack: tap the target'
+          : salvo ? `${esc(AB_SHORT[md.ab.id] || md.ab.name)}: tap up to ${md.ab.salvo} targets <b>${md.pts.length}/${md.ab.salvo}</b>`
+            : `${esc(md.ab.name)}: tap target`;
+    const ico = md.type === 'place' ? 'build' : md.type === 'order' ? (md.order === 'move' ? 'move' : md.order === 'patrol' ? 'patrol' : 'target') : md.type === 'full' ? 'full' : AB_ICON[md.ab?.id] || 'target';
     bar.className = `modebar ${md.type === 'order' ? md.order : md.type}`;
-    bar.innerHTML = `<span class="mi">${icon(ico)}</span><span class="mt">${text}</span><button class="mx" data-act="cancelmode" aria-label="Cancel">${icon('close')}</button>`;
+    const extra = salvo && md.pts.length
+      ? `<button class="btn primary sm" data-act="firesalvo">Fire ${md.pts.length}</button><button class="btn sm" data-act="fillsalvo" title="Fire all ${md.ab.salvo} at the last target">×${md.ab.salvo} here</button>` : '';
+    bar.innerHTML = `<span class="mi">${icon(ico)}</span><span class="mt">${text}</span>${extra}<button class="mx" data-act="cancelmode" aria-label="Cancel">${icon('close')}</button>`;
     this.renderSel(true);
+  }
+
+  // Choose the weapon when the selected units can attack in more than one way.
+  renderPicker(d) {
+    const el = this.el.picker;
+    if (!d) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    const total = this.ctrl.ownUnits().length;
+    el.innerHTML = `<span class="pt">${icon('target')}<b>Attack with</b></span>${d.options.map((o) => `<button class="tile ${o.id === 'nuclear' ? 'danger' : ''}" data-act="pickw" data-w="${o.id}" title="${esc(o.name)}${total > 1 ? ` (${o.n} of ${total} units)` : ''}">${icon(AB_ICON[o.id] || 'missile')}<b>${esc(AB_SHORT[o.id] || o.name)}${o.salvo ? `<i>×${o.salvo}</i>` : ''}</b>${total > 1 ? `<small class="price">${o.n}/${total}</small>` : ''}</button>`).join('')}
+      <button class="tile ghost" data-act="pickw" data-w="auto" title="Each unit uses its best weapon">${icon('all')}<b>Auto</b></button>
+      <button class="mx" data-act="pickw" data-w="cancel" aria-label="Cancel">${icon('close')}</button>`;
+  }
+
+  // University hack: a question about a rival, three answers, 30 seconds.
+  renderHack() {
+    const h = this.m.local.hack;
+    const box = this.el.hackbox;
+    if (!h || h.q === this.hackDone) { if (!box.hidden) { box.hidden = true; box.innerHTML = ''; } this.hackShown = null; return; }
+    const left = Math.max(0, Math.ceil(h.until - this.m.time));
+    if (this.hackShown !== h.q) {
+      this.hackShown = h.q;
+      this.sound?.ui('alert');
+      box.innerHTML = `<div class="hk-head">${icon('hack')}<b>Hack</b><span class="hk-t" id="hkT"></span></div><p>${esc(h.q)}</p>
+        <div class="hk-opts">${h.options.map((v) => `<button class="btn" data-act="hackans" data-v="${v}">${v}</button>`).join('')}</div>
+        <small>Right: their power plants go dark and their air defence is blind for 1 minute.</small>`;
+      box.hidden = false;
+    }
+    const t = box.querySelector('#hkT');
+    if (t) t.textContent = `${left}s`;
   }
 
   renderFollow(f) {
@@ -662,6 +815,7 @@ export class HUD {
       const own = e.owner === L.index;
       if (!own && !(fog.revealAll || L.detected.has(e.id))) continue;
       ctx.fillStyle = own ? m.players[e.owner].color : '#ff3b30';
+      if (e.kind === 'building' && m.isHacked(e.owner) && hackable(e) && (performance.now() / 250) % 2 < 1) ctx.fillStyle = '#c64dff';
       if (e.kind === 'building') ctx.fillRect(X(e.x) - 3, Z(e.z) - 3, 6, 6);
       else { ctx.beginPath(); ctx.arc(X(e.x), Z(e.z), e.domain === 'air' ? 1.6 : 2.2, 0, 7); ctx.fill(); }
     }
@@ -748,9 +902,22 @@ export class HUD {
       <div class="col">
         <button class="btn primary" data-act="resume">${icon('play')} ${mp ? 'Back to battle' : 'Resume'}</button>
         ${s ? `<div class="row tight"><button class="btn" data-act="sound">${icon(s.muted ? 'mute' : 'sound')} Sound ${s.muted ? 'off' : 'on'}</button><button class="btn" data-act="music">${icon(s.musicOn ? 'sound' : 'mute')} Music ${s.musicOn ? 'on' : 'off'}</button></div>` : ''}
+        ${!mp && this.onSave && !this.m.over && this.m.local.alive ? `<button class="btn" data-act="save">${icon('save')} Save game</button>` : ''}
         <button class="btn" data-act="manual">${icon('book')} Field manual</button>
         ${this.m.local.alive ? `<button class="btn" data-act="surrender">${icon('flag')} Surrender</button>` : ''}
         <button class="btn ghost" data-act="quit">${mp && this.m.role === 'host' ? 'Leave (ends the match for everyone)' : mp ? 'Leave match' : 'Quit to menu'}</button>
+      </div>`);
+  }
+
+  // The phone's back button during a battle.
+  exitModal() {
+    const mp = this.m.multiplayer;
+    if (!mp) this.m.paused = true;
+    this.openModal(`<h2>Exit the game?</h2>
+      <p>${mp ? (this.m.role === 'host' ? 'You are hosting: leaving ends the battle for everyone.' : 'You will leave this Rivals battle.') : 'Your battle is saved. After you sign in next time you can continue from here.'}</p>
+      <div class="row">
+        <button class="btn ghost" data-act="exit-no">No</button>
+        <button class="btn primary" data-act="exit-yes">Yes</button>
       </div>`);
   }
 
@@ -810,10 +977,13 @@ export class HUD {
     this.openModal(`<h2>Field manual</h2>
       <ol class="manual">
         <li><b>Tap a unit</b> to select it. Tap the ground to move, tap an enemy to attack. Double-tap, or <b>All</b>, selects every unit of that type.</li>
-        <li><b>Attack</b> sends units fighting through an area: they engage anything on the way. <b>Patrol</b> walks a route back and forth. Pins mark where your selected units are heading.</li>
+        <li><b>Attack</b> sends units fighting through an area: they engage anything on the way. Launchers and submarines fire their missiles; when units can attack in more than one way you pick the weapon. <b>Patrol</b> loops until you give another order.</li>
+        <li><b>Full attack</b> (left rail) sends every unit and fires every launcher and missile base at one target. <b>Recall air</b> parks aircraft at the nearest airbase or carrier to save fuel.</li>
         <li><b>Builders build everything.</b> Pick a building and tap your territory. Extra sites join the builder's job list; tap a site's × to cancel it with a refund. Builders also repair damaged buildings on their own.</li>
         <li><b>Everything costs.</b> Units, buildings, every shot and launch drain your stockpiles. Resource pills turn amber when running low and red when critical.</li>
-        <li><b>Universities and hospitals</b> research upgrades: more damage, range, armour, healing and faster repairs.</li>
+        <li><b>Universities and hospitals</b> research upgrades. Universities can also <b>Hack</b> a rival: answer correctly to cut their power and blind their air defence for a minute.</li>
+        <li><b>Population</b> needs homes: houses (25) and complexes (100), up to 500. Losing homes frustrates your people. Nations are limited to 50 buildings.</li>
+        <li><b>Nuclear missiles</b> need enriched uranium (uranium mine, then enrichment plant) and each launcher fires one every 30 minutes.</li>
         <li><b>The 360° button</b> in the corner follows your selected unit. Drag to orbit.</li>
         <li><b>Radar</b> tracks missiles: one radar gives a rough fix, two or more a precise one. SAM and ABM batteries need a track to shoot.</li>
         <li><b>Plan</b> queues a coordinated operation, then launch it with <b>Command</b>. Destroy the enemy <b>Capitol</b> to win.</li>

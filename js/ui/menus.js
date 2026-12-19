@@ -17,13 +17,18 @@ const BACK = {
 const POLL_MS = 4000;
 
 export class Menus {
-  constructor(root, { onStart, onIntro = null, sound = null, state = {} }) {
+  constructor(root, { onStart, onIntro = null, onResume = null, sound = null, state = {}, saved = null }) {
     this.root = root;
     this.onStart = onStart;
     this.onIntro = onIntro;
+    this.onResume = onResume;
+    this.saved = saved;     // a Solo checkpoint to offer on the title screen
     this.sound = sound;
-    this.state = { screen: 'title', power: null, game: null, nationId: null, players: 4, ...state };
-    this.notice = null;     // one-time message shown on the next screen
+    let level = 'normal';
+    try { level = localStorage.getItem('12n-level') || 'normal'; } catch { /* storage unavailable */ }
+    this.state = { screen: 'title', power: null, game: null, nationId: null, players: 4, level, ...state };
+    this.notice = state.notice ? { text: state.notice } : null; // one-time message shown on the next screen
+    delete this.state.notice;
     this.resetToken = null; // kept out of state so it is never saved
     this.poll = null;
     const s = this.state;
@@ -81,6 +86,9 @@ export class Menus {
       case 'power': s.power = d.v; s.screen = 'game'; break;
       case 'game': s.game = d.v; s.screen = d.v === 'rivals' ? 'rivals' : 'nation'; break;
       case 'nation': s.nationId = d.v; break;
+      case 'level': s.level = d.v; try { localStorage.setItem('12n-level', d.v); } catch { /* storage unavailable */ } break;
+      case 'continue': if (this.saved) { Object.assign(s, { screen: 'loading', nationId: this.saved.nationId, opponentId: this.saved.opponentId, tutorial: false }); this.render(); setTimeout(() => this.onResume?.(this.saved), 60); } return;
+      case 'not-now': this.saved = null; break;
       case 'players': s.players = Math.max(2, Math.min(12, s.players + Number(d.v))); break;
       case 'deploy': {
         if (!s.nationId) return;
@@ -90,7 +98,7 @@ export class Menus {
         s.tutorial = false;
         s.opponentId = opponentId;
         this.render();
-        setTimeout(() => this.onStart({ kind: 'solo', power: s.power, nationId: s.nationId, opponentId, seed: Math.floor(Math.random() * 1e9) }), 60);
+        setTimeout(() => this.onStart({ kind: 'solo', power: s.power, nationId: s.nationId, opponentId, level: s.level || 'normal', seed: Math.floor(Math.random() * 1e9) }), 60);
         return;
       }
       case 'tutorial': {
@@ -136,7 +144,9 @@ export class Menus {
     } catch (err) {
       if (this.disposed) return;
       if (err.code === 'signed_out') return this.toSignIn(err.message);
-      this.say(err.message);
+      // A Rivals start that fails inside the server is the known build 3 bug: the fix is a server update.
+      const old = err.code === 'server' && el?.dataset?.go === 'start-lobby';
+      this.say(old ? `${err.message} If this keeps happening, the Apps Script needs the build 4 update: paste the new server/Code.gs, then Deploy > Manage deployments > Edit > New version.` : err.message);
     } finally {
       if (el && el.isConnected) el.disabled = false;
     }
@@ -303,6 +313,7 @@ export class Menus {
       <h1>12 Nations</h1>
       <p class="tagline">Command one of twelve superpowers in a real-time war for survival. Every missile, every tank, every hospital has a price.</p>
       ${this.noticeHtml()}
+      ${this.continueCard()}
       <div class="row center">${actions}</div>
       ${foot}
       <div class="row center extras">
@@ -311,6 +322,18 @@ export class Menus {
         <button class="ibtn" data-go="sound" aria-label="${this.sound?.muted ? 'Turn sound on' : 'Turn sound off'}" title="Sound effects">${icon(this.sound?.muted ? 'mute' : 'sound')}</button>
         <button class="ibtn ${this.sound && !this.sound.musicOn ? 'off' : ''}" data-go="music" aria-label="${this.sound?.musicOn ? 'Turn music off' : 'Turn music on'}" title="Music">${icon('music')}</button>
       </div>
+    </div>`;
+  }
+
+  // Offer to continue the last Solo battle (after sign-in, or as a guest).
+  continueCard() {
+    const sv = this.saved;
+    if (!sv || (api.online() && !api.signedIn() && !this.state.guest && sv.key !== 'guest' && false)) return '';
+    const ago = Math.round((Date.now() - sv.at) / 60000);
+    const when = ago < 1 ? 'just now' : ago < 60 ? `${ago} min ago` : ago < 1440 ? `${Math.round(ago / 60)} h ago` : `${Math.round(ago / 1440)} days ago`;
+    return `<div class="resume-card">
+      <div><b>Continue your last battle?</b><small>${esc(sv.summary?.you || '')} vs ${esc(sv.summary?.foe || '')} · ${sv.summary?.minutes ?? 0} min in · ${esc(sv.level || 'normal')} · saved ${when}</small></div>
+      <div class="row tight"><button class="btn ghost" data-go="not-now">Not now</button><button class="btn primary" data-go="continue">${icon('play')} Continue</button></div>
     </div>`;
   }
 
@@ -517,6 +540,9 @@ export class Menus {
           <div><h4>Weaknesses</h4><ul>${sel.weaknesses.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div></div>
           <p class="note">Starts with: Builder, ${sel.startUnits.map((u) => esc(UNITS[u].name)).join(', ')}${sel.nuclear ? ' · Nuclear power' : ''}</p>`}
           ${this.statBars(sel)}
+        </div>
+        <div class="levels" role="group" aria-label="Difficulty">
+          ${[['easy', 'Easy', 'Land and air attacks'], ['normal', 'Normal', 'Also attacks by sea'], ['hard', 'Hard', 'Every means possible']].map(([v, n, t]) => `<button class="lvl-btn ${s.level === v ? 'on' : ''}" data-go="level" data-v="${v}" title="${t}"><b>${n}</b><small>${t}</small></button>`).join('')}
         </div>
         <button class="btn primary big" data-go="deploy">Deploy ${icon('play')}</button>
       </div>` : '<div class="detail empty"><p>Pick a nation to command. The computer will choose its own.</p></div>';

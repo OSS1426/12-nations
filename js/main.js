@@ -17,6 +17,8 @@ import { Sound } from './audio/sound.js';
 import { NetLink } from './net/link.js';
 import { HostSync, ClientSync } from './net/sync.js';
 import { NATIONS, nationProfile } from './data/nations.js';
+import { api } from './net/api.js';
+import { saveKey, readSave, writeSave, clearSave, serialize } from './game/save.js';
 
 const canvas = document.getElementById('scene');
 const uiRoot = document.getElementById('ui');
@@ -34,15 +36,62 @@ const unlock = () => sound.unlock();
 window.addEventListener('pointerdown', unlock);
 window.addEventListener('keydown', unlock);
 
+// Phones and tablets play in landscape: full screen and an orientation lock
+// where the browser allows it; elsewhere a "turn your phone" screen in portrait.
+if (mobile) {
+  const landscape = () => {
+    const el = document.documentElement;
+    const lock = () => screen.orientation?.lock?.('landscape').catch(() => {});
+    if (!document.fullscreenElement && el.requestFullscreen) el.requestFullscreen({ navigationUI: 'hide' }).then(lock, lock);
+    else lock();
+  };
+  window.addEventListener('pointerup', landscape, { once: true });
+  document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) window.addEventListener('pointerup', landscape, { once: true }); });
+}
+
+// Signed-in players are signed out after 2 hours without any activity,
+// but never while a battle is running.
+const IDLE_LIMIT = 2 * 3600 * 1000;
+let lastActive = Date.now(), lastWrite = 0;
+const markActive = () => {
+  lastActive = Date.now();
+  if (lastActive - lastWrite > 30000) {
+    lastWrite = lastActive;
+    try { localStorage.setItem('12n-active', String(lastActive)); } catch { /* storage unavailable */ }
+  }
+};
+for (const ev of ['pointerdown', 'keydown', 'wheel']) window.addEventListener(ev, markActive, { passive: true });
+// atBoot: the app was closed, so only the stored time of the last activity counts.
+function idleCheck(atBoot = false) {
+  if (app.match && !app.match.over) { markActive(); return false; }
+  let stored = 0;
+  try { stored = +localStorage.getItem('12n-active') || 0; } catch { /* storage unavailable */ }
+  const last = atBoot ? stored || Date.now() : Math.max(lastActive, stored);
+  if (!api.signedIn() || Date.now() - last <= IDLE_LIMIT) return false;
+  const notice = 'You were signed out after 2 hours without activity.';
+  api.logout().then(() => {
+    if (app.menus) { app.menus.dispose(); app.menus = null; showMenu({ screen: 'title', notice }); }
+  });
+  return notice;
+}
+setInterval(idleCheck, 60000);
+
 const app = { menus: null, preview: null, match: null, rig: null, ctrl: null, hud: null, planner: null, ais: [], last: null, link: null, sync: null, tutorial: null, intro: null };
 window.__game = app; // handy for debugging from the console
 app.three = { renderer, scene, camera, look };
 
+// The battle HUD is laid out for a 1180 x 700 screen and scaled to fit the
+// device: on a phone in landscape it ends up at about half size.
+function fitUi(w, h) {
+  const z = Math.max(0.5, Math.min(1, h / 700, w / 1180));
+  document.documentElement.style.setProperty('--z', z.toFixed(3));
+}
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  fitUi(w, h);
 }
 window.addEventListener('resize', resize);
 resize();
@@ -60,7 +109,22 @@ function showMenu(state = {}) {
     scene.add(root);
     app.preview = { root, world, angle: 0 };
   }
-  app.menus = new Menus(uiRoot, { onStart: startMatch, onIntro: playIntro, sound, state });
+  app.menus = new Menus(uiRoot, { onStart: startMatch, onIntro: playIntro, onResume: resumeSaved, sound, state, saved: savedGame() });
+}
+
+// ------------------------------------------------------------------ checkpoints
+const currentKey = () => saveKey(api.signedIn() ? api.player() : null);
+function savedGame() { return readSave(currentKey()); }
+function canSave() { const m = app.match; return !!(m && m.role === 'solo' && !m.tutorial && !m.over && m.local.alive && app.last?.kind === 'solo'); }
+function saveNow() {
+  if (!canSave()) return false;
+  const o = app.last;
+  return writeSave(currentKey(), serialize(app.match, { power: o.power, nationId: o.nationId, opponentId: o.opponentId, level: o.level, ais: app.ais.map((a) => ({ index: a.index, state: a.state() })) }));
+}
+function resumeSaved(save = savedGame()) {
+  if (!save) return false;
+  startMatch({ kind: 'solo', power: save.power, nationId: save.nationId, opponentId: save.opponentId, seed: save.seed, level: save.level, restore: save });
+  return true;
 }
 
 function hidePreview() {
@@ -92,7 +156,7 @@ function playIntro(then, extra = {}) {
 app.playIntro = playIntro;
 
 function startMatch(opts) {
-  app.last = opts;
+  app.last = { ...opts, restore: null };
   hidePreview();
   app.menus?.dispose();
   app.menus = null;
@@ -108,7 +172,7 @@ function startMatch(opts) {
   } else {
     players = [{ nationId: opts.nationId, local: true }, { nationId: opts.opponentId, ai: true }];
   }
-  const match = new Match({ scene, mode: opts.power, seed: opts.seed, players, localIndex, role, tutorial: kind === 'tutorial' });
+  const match = new Match({ scene, mode: opts.power, seed: opts.seed, players, localIndex, role, tutorial: kind === 'tutorial', restore: opts.restore || null });
   app.match = match;
   app.rig = new CameraRig(camera, canvas);
   const home = match.local.home;
@@ -116,9 +180,19 @@ function startMatch(opts) {
   app.planner = new Planner(match);
   app.ctrl = new Controller({ match, rig: app.rig, camera, dom: canvas, planner: app.planner });
   if (kind === 'tutorial') app.tutorial = new Tutorial({ match, ctrl: app.ctrl, rig: app.rig });
-  app.hud = new HUD({ root: uiRoot, overlay, match, ctrl: app.ctrl, rig: app.rig, planner: app.planner, camera, onQuit: quit, onRematch: rematch, sound, tutorial: app.tutorial });
+  app.hud = new HUD({ root: uiRoot, overlay, match, ctrl: app.ctrl, rig: app.rig, planner: app.planner, camera, onQuit: quit, onRematch: rematch, onSave: kind === 'solo' ? saveNow : null, onExitYes: exitYes, sound, tutorial: app.tutorial });
   app.tutorial?.attach(app.hud);
-  app.ais = match.players.filter((p) => p.ai).map((p) => new AIController(match, p.index, { passive: kind === 'tutorial' }));
+  const aiState = (i) => opts.restore?.ais?.find((a) => a.index === i)?.state || null;
+  app.ais = match.players.filter((p) => p.ai).map((p) => new AIController(match, p.index, { passive: kind === 'tutorial', level: opts.level || 'easy', state: aiState(p.index) }));
+  hookEffects(match);
+  // the back button asks before leaving; a refresh picks the battle up again
+  try { if (!history.state?.inGame) history.pushState({ inGame: true }, ''); } catch { /* history unavailable (embedded) */ }
+  autosaveT = 0;
+  if (kind === 'solo') {
+    try { sessionStorage.setItem('12n-live', '1'); } catch { /* storage unavailable */ }
+    match.addEventListener('end', () => clearSave(currentKey()));
+    if (opts.restore) setTimeout(() => match.dispatchEvent(new CustomEvent('notify', { detail: { text: `Battle restored at ${Math.floor(match.time / 60)}:${String(Math.floor(match.time % 60)).padStart(2, '0')}`, kind: 'good' } })), 400);
+  }
   hookSounds(match, app.ctrl);
   sound.setMood('battle');
 
@@ -137,6 +211,25 @@ function startMatch(opts) {
       text: role === 'host' ? 'You are hosting: the battle runs in this browser, so keep this tab open' : 'Connecting to the host…', kind: 'info' } })), 600);
     try { localStorage.setItem('12n-battle', JSON.stringify({ code: r.code, at: Date.now() })); } catch { /* storage unavailable */ }
   }
+}
+
+// Earthquakes, screen flashes and blast waves from the effects.
+const flashEl = document.createElement('div');
+flashEl.className = 'flash';
+document.body.appendChild(flashEl);
+function hookEffects(match) {
+  const fx = match.effects;
+  fx.onShake = (x, z, strength, seconds) => {
+    const t = app.rig?.controls.target;
+    if (!t) return;
+    const d = Math.hypot(x - t.x, z - t.z);
+    app.rig.shake(strength * Math.max(0.15, 1 - d / 500), seconds);
+  };
+  fx.onFlash = (strength) => {
+    flashEl.style.transition = 'none';
+    flashEl.style.opacity = String(Math.min(0.85, strength * 0.85));
+    requestAnimationFrame(() => { flashEl.style.transition = 'opacity 1.6s ease-out'; flashEl.style.opacity = '0'; });
+  };
 }
 
 // Sounds for orders, production and alerts.
@@ -167,17 +260,44 @@ function endMatch() {
   app.rig?.controls.dispose();
   app.match?.dispose();
   Object.assign(app, { match: null, rig: null, ctrl: null, hud: null, planner: null, ais: [], link: null, sync: null, tutorial: null });
-  try { localStorage.removeItem('12n-battle'); } catch { /* storage unavailable */ }
+  try { localStorage.removeItem('12n-battle'); sessionStorage.removeItem('12n-live'); } catch { /* storage unavailable */ }
 }
 
-function quit() { endMatch(); showMenu(); }
-function rematch() { const o = app.last; endMatch(); startMatch({ ...o, seed: Math.floor(Math.random() * 1e9) }); }
+// Quitting a Solo battle keeps a checkpoint to continue later.
+function quit() { saveNow(); endMatch(); showMenu(); }
+function rematch() { const o = app.last; clearSave(currentKey()); endMatch(); startMatch({ ...o, seed: Math.floor(Math.random() * 1e9) }); }
+
+// "Exit the game?" Yes: save, end the battle and leave the page, as the back
+// button would have. With no page to go back to, the title screen stays.
+function exitYes() {
+  saveNow();
+  endMatch();
+  showMenu();
+  leaving = true;
+  setTimeout(() => { try { history.go(-2); } catch { /* history unavailable */ } }, 60);
+  setTimeout(() => { leaving = false; }, 800);
+}
+let leaving = false;
+window.addEventListener('popstate', () => {
+  if (leaving) return;
+  if (app.match && !app.match.over) {
+    try { history.pushState({ inGame: true }, ''); } catch { /* history unavailable */ }
+    app.hud?.exitModal();
+  }
+});
+
+// Autosave every 30 seconds of play, and whenever the page is hidden or closed.
+let autosaveT = 0;
+const AUTOSAVE = 30;
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+window.addEventListener('pagehide', () => saveNow());
 
 // ------------------------------------------------------------------ loop
 function step(dt) {
   const m = app.match;
   for (const ai of app.ais) ai.update(m.paused ? 0 : dt);
   m.update(dt);
+  if (!m.paused && canSave()) { autosaveT += dt; if (autosaveT > AUTOSAVE) { autosaveT = 0; saveNow(); } }
   if (app.sync instanceof HostSync) app.sync.update(dt);
   app.tutorial?.update(dt);
 }
@@ -237,9 +357,14 @@ if (ticker) {
 function boot(saved = {}) {
   document.getElementById('boot')?.remove();
   const keep = saved.menu && saved.menu.screen !== 'loading' ? saved.menu : {};
-  let seen = true;
-  try { seen = localStorage.getItem('12n-intro') === '1'; } catch { /* storage unavailable */ }
-  if (!seen && !keep.screen && !saved.menu) playIntro(); else showMenu(keep);
+  let seen = true, live = false;
+  try { seen = localStorage.getItem('12n-intro') === '1'; live = sessionStorage.getItem('12n-live') === '1'; } catch { /* storage unavailable */ }
+  const signedOut = idleCheck(true);
+  markActive();
+  // the page was refreshed during a Solo battle: carry straight on
+  if (live && !signedOut && savedGame()) { requestAnimationFrame(frame); resumeSaved(); return; }
+  if (signedOut) showMenu({ screen: 'title', notice: signedOut });
+  else if (!seen && !keep.screen && !saved.menu) playIntro(); else showMenu(keep);
   window.claude?.hot?.snapshot?.(() => ({ menu: app.menus ? { ...app.menus.state } : null }));
   requestAnimationFrame(frame);
 }

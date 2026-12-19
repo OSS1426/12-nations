@@ -349,6 +349,48 @@ export class World {
     return false;
   }
 
+  // A nuclear crater: a round bowl with a raised, scorched rim. Land stays
+  // land (the bowl never dips below the waterline), so routes are unchanged.
+  crater(x, z, r) {
+    const geo = this.terrainMesh?.geometry;
+    const pos = geo?.attributes.position, col = geo?.attributes.color;
+    const step = WORLD_SIZE / (VERTS - 1);
+    const reach = r * 1.6;
+    const i0 = Math.max(0, Math.floor((x - reach + HALF) / step)), i1 = Math.min(VERTS - 1, Math.ceil((x + reach + HALF) / step));
+    const j0 = Math.max(0, Math.floor((z - reach + HALF) / step)), j1 = Math.min(VERTS - 1, Math.ceil((z + reach + HALF) / step));
+    let changed = false;
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const vx = -HALF + i * step, vz = -HALF + j * step;
+        const d = Math.hypot(vx - x, vz - z);
+        if (d > reach) continue;
+        const k = j * VERTS + i;
+        const h = this.vHeights[k];
+        if (h <= 0.9) continue;
+        let nh, dark;
+        if (d < r) {
+          const bowl = Math.sqrt(1 - (d / r) ** 2);
+          nh = Math.max(0.78, h - r * 0.32 * bowl);
+          dark = 0.42 + 0.18 * (d / r);
+        } else {
+          const t = (d - r) / (reach - r);
+          nh = h + r * 0.1 * Math.sin(Math.PI * Math.min(1, t * 1.4)) * (1 - t);
+          dark = 0.6 + 0.4 * t;
+        }
+        this.vHeights[k] = nh;
+        if (pos) { pos.setY(k, nh); col.setXYZ(k, col.getX(k) * dark, col.getY(k) * dark, col.getZ(k) * dark); }
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (pos) { pos.needsUpdate = true; col.needsUpdate = true; geo.computeVertexNormals(); geo.computeBoundingSphere(); }
+    for (let j = 0; j < GRID; j++) for (let i = 0; i < GRID; i++) {
+      const c = this.cellCentre(i, j);
+      if (Math.abs(c.x - x) < reach + CELL && Math.abs(c.z - z) < reach + CELL) this.cellH[j * GRID + i] = this.height(c.x, c.z);
+    }
+    this.clearDecor?.(x, z, reach);
+  }
+
   // ---------------------------------------------------------------- render
   buildMesh() {
     const group = new THREE.Group();

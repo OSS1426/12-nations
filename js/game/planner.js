@@ -6,7 +6,7 @@
 
 import * as THREE from 'three';
 
-const COLOURS = { move: '#4dabf7', attack: '#ff6b6b', amove: '#ff6b6b', patrol: '#51cf66', ability: '#ffd43b' };
+const COLOURS = { move: '#4dabf7', attack: '#ff6b6b', amove: '#ff6b6b', patrol: '#51cf66', ability: '#ffd43b', full: '#ff3b30' };
 const DELAYS = [0, 10, 20, 30, 45];
 let nextStep = 1;
 
@@ -30,7 +30,7 @@ export class Planner extends EventTarget {
   // step: { unitIds, type, x, z, targetId?, abilityId?, label }
   add(step) {
     const units = step.unitIds.map((id) => this.m.get(id)).filter(Boolean);
-    if (!units.length) return null;
+    if (!units.length && step.type !== 'full') return null;
     const s = { id: nextStep++, delay: 0, ...step };
     s.marker = this._marker(s, units);
     this.steps.push(s);
@@ -82,12 +82,13 @@ export class Planner extends EventTarget {
     this.scheduled = this.scheduled.filter((x) => x.at > now);
     for (const { step: s } of due) {
       const ids = s.unitIds.filter((id) => this.m.get(id));
-      if (!ids.length) continue;
+      if (!ids.length && s.type !== 'full') continue;
       if (s.type === 'move') this.m.orderMove(ids, s.x, s.z);
-      else if (s.type === 'amove') this.m.orderAttackMove(ids, s.x, s.z);
+      else if (s.type === 'amove') this.m.orderAttackMove(ids, s.x, s.z, s.weapon || null);
       else if (s.type === 'patrol') this.m.orderPatrol(ids, s.x, s.z);
       // the target may have moved or be out of sight: attack-move to where it was
-      else if (s.type === 'attack') { if (this.m.get(s.targetId)) this.m.orderAttack(ids, s.targetId); else this.m.orderAttackMove(ids, s.x, s.z); }
+      else if (s.type === 'attack') { if (this.m.get(s.targetId)) this.m.orderAttack(ids, s.targetId, s.weapon || null); else this.m.orderAttackMove(ids, s.x, s.z, s.weapon || null); }
+      else if (s.type === 'full') this.m.fullAttack(this.m.local.index, s.x, s.z, s.targetId ?? null);
       else if (s.type === 'ability') {
         const r = this.m.useAbility(ids[0], s.abilityId, { x: s.x, z: s.z });
         if (r && r.ok === false) this.dispatchEvent(new CustomEvent('failed', { detail: `${s.label}: ${r.reason}` }));
@@ -101,8 +102,9 @@ export class Planner extends EventTarget {
   _marker(s, units) {
     const g = new THREE.Group();
     const color = COLOURS[s.type];
-    const cx = units.reduce((a, u) => a + u.x, 0) / units.length;
-    const cz = units.reduce((a, u) => a + u.z, 0) / units.length;
+    const home = this.m.local.home || { x: s.x, z: s.z };
+    const cx = units.length ? units.reduce((a, u) => a + u.x, 0) / units.length : home.x;
+    const cz = units.length ? units.reduce((a, u) => a + u.z, 0) / units.length : home.z;
     const h = (x, z) => Math.max(0, this.m.world.height(x, z)) + 1.5;
     const pts = [];
     const N = 24;
