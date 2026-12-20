@@ -236,6 +236,38 @@ const UNIT_BUILDERS = {
     cyl(g, 0.1, 0.1, 1.8, mat(C.dark), -3.6, 3.2);
     for (let i = 0; i < 3; i++) box(g, 1.3, 0.7, 0.9, mat(o.camo), 2.4 - i * 1.6, 0.9, 0.5 - (i % 2));
   },
+  // unmanned fast boat: low dark hull, sensor mast and a missile pod
+  drone_boat(g, o) {
+    box(g, 4.4, 0.7, 1.3, mat('#3c444c'), -0.2, -0.35);
+    nose(g, 0.65, 1.4, mat('#3c444c'), 2.7, 0, 0, 4).scale.set(1, 0.55, 1);
+    box(g, 1.4, 0.5, 1, mat(C.navalDark), -0.4, 0.35);
+    box(g, 1.42, 0.12, 1.02, mat(o.team), -0.4, 0.85);
+    cyl(g, 0.05, 0.05, 1.2, mat(C.dark), -0.6, 0.95);
+    sphere(g, 0.22, mat(C.light), -0.6, 2.2, 0);
+    box(g, 0.9, 0.35, 0.7, mat(C.light), 1.1, 0.35);
+  },
+  // gas carrier: long hull with four spherical tanks
+  gas_ship(g, o) {
+    box(g, 13, 1.8, 3, mat('#9a3b2f'), 0, -0.9);
+    box(g, 13, 0.6, 3.05, mat(C.navalDark), 0, -1.4);
+    nose(g, 1.5, 2.6, mat('#9a3b2f'), 7.8, 0, 0, 4).scale.set(1, 0.7, 1);
+    box(g, 12, 0.2, 2.8, mat(C.deck), 0.2, 0.9);
+    for (let i = 0; i < 4; i++) sphere(g, 1.25, mat(C.white), 4 - i * 2.7, 1.9, 0);
+    box(g, 2, 2.6, 2.6, mat(C.white), -5.6, 0.9);
+    box(g, 2.02, 0.3, 2.62, mat(o.team), -5.6, 3.5);
+    cyl(g, 0.1, 0.1, 1.6, mat(C.dark), -5.6, 3.8);
+  },
+  // minesweeper: small hull, sweep gear and a crane at the stern
+  minesweeper(g, o) {
+    box(g, 7, 1.3, 2, mat(C.naval), -0.2, -0.6);
+    nose(g, 1, 2, mat(C.naval), 4.2, 0.05, 0, 4).scale.set(1, 0.75, 1);
+    box(g, 2.4, 1.6, 1.6, mat(C.naval), 0.8, 0.7);
+    box(g, 2.42, 0.25, 1.62, mat(o.team), 0.8, 2.3);
+    cyl(g, 0.08, 0.08, 2.2, mat(C.dark), 0.6, 2.5);
+    box(g, 2, 0.35, 0.35, mat(C.yellow), -2.6, 1.6).rotation.z = 0.5;
+    cyl(g, 0.45, 0.45, 0.7, mat('#e8742a'), -3, 0.7, 0.7, 10);
+    cyl(g, 0.45, 0.45, 0.7, mat('#e8742a'), -3, 0.7, -0.7, 10);
+  },
   corvette(g, o) {
     box(g, 7.5, 1.3, 1.8, mat(C.naval), -0.3, -0.6);
     nose(g, 0.9, 2.2, mat(C.naval), 4.5, 0.05, 0, 4).scale.set(1, 0.75, 1);
@@ -410,6 +442,18 @@ const BUILDING_BUILDERS = {
     for (let i = 0; i < 6; i++) for (let r = 0; r < 2; r++) cyl(g, 0.38, 0.38, 3, mat(C.light), -4.2 + i * 1.5, 0.3, 2 + r * 1.4, 10);
     cyl(g, 0.55, 0.7, 7, mat(C.light), 4.6, 0.3, -3.6, 10);
     box(g, 1, 1, 0.06, mat('#e8c21c'), -0.5, 1.6, 0.73);
+  },
+  // offshore gas rig: legs into the sea, platform, derrick and a flare stack
+  gas_rig(g, o) {
+    for (const [x, z] of [[-3, -3], [3, -3], [-3, 3], [3, 3]]) cyl(g, 0.45, 0.55, 5, mat(C.metal), x, -4, z, 8);
+    box(g, 8.4, 0.7, 8.4, mat(C.concrete), 0, 1);
+    box(g, 3.2, 2.2, 3, mat(C.white), -2, 1.7, -2);
+    box(g, 3.22, 0.3, 3.02, mat(o.team), -2, 3.9, -2);
+    for (const [x, z] of [[1, 0.5], [3, 0.5], [1, 2.5], [3, 2.5]]) { const leg = box(g, 0.2, 7, 0.2, mat(C.yellow), x, 1.7, z); leg.rotation.set((z - 1.5) * -0.06, 0, (x - 2) * 0.06); }
+    box(g, 0.8, 0.4, 0.8, mat(o.team), 2, 8.6, 1.5);
+    const stack = box(g, 0.3, 0.3, 5, mat(C.metal), -3.2, 4.5, 2.6); stack.rotation.x = 0.9;
+    sphere(g, 0.5, mat('#ffb347', { emissive: '#ff7a1a' }), -3.2, 6.5, 4.6);
+    cyl(g, 1.3, 1.3, 0.2, mat('#3d6a3a'), 2.3, 1.7, -2.6, 12);
   },
   house(g, o) {
     box(g, 5, 0.25, 5, mat(C.field));
@@ -643,6 +687,10 @@ export function makeProjectileModel(kind, team) {
     case 'nuclear':
       tube(g, 0.6, 4.6, mat(C.white), 0, 0, 0, 10); nose(g, 0.6, 1.6, mat('#f2c230'), 3.1, 0, 0, 10);
       box(g, 0.9, 0.05, 1.8, mat(C.dark), -2, -0.02); break;
+    case 'hbomb': // fat gravity bomb with a yellow band and tail fins
+      tube(g, 0.8, 3.2, mat('#3a3f45'), 0, 0, 0, 12); nose(g, 0.8, 1.2, mat('#3a3f45'), 2.2, 0, 0, 12);
+      tube(g, 0.82, 0.5, mat('#f2c230'), 0.9, 0, 0, 12);
+      box(g, 0.8, 0.06, 2.2, mat(C.dark), -1.8, 0); box(g, 0.8, 2.2, 0.06, mat(C.dark), -1.8, -1.1); break;
     case 'hpm': // hypersonic glide vehicle: dark wedge with a glowing hot nose
       tube(g, 0.34, 3.2, mat('#2b2f36'), 0, 0, 0, 8); nose(g, 0.34, 1.4, mat('#ff9b4a', { emissive: '#ff6a1a' }), 2.3, 0, 0, 8);
       box(g, 1.6, 0.05, 1.5, mat('#2b2f36'), -0.6, -0.1); box(g, 0.5, 0.5, 0.05, mat(team || C.dark), -1.3, 0.25); break;
@@ -652,6 +700,30 @@ export function makeProjectileModel(kind, team) {
     default: // missile, sam, abm
       tube(g, 0.16, 1.8, mat(C.white), 0, 0, 0, 6); nose(g, 0.16, 0.5, mat(kind === 'abm' ? '#3b7dd8' : C.dark), 1.15, 0, 0, 6);
   }
+  return g;
+}
+
+// Rubble left by a demolished building: broken slabs and blocks.
+const rubbleGeo = new THREE.BoxGeometry(1, 1, 1);
+const rubbleMats = ['#8d877c', '#a29b8f', '#6f6a62', '#b3a690'].map((c) => new THREE.MeshLambertMaterial({ color: c }));
+export function makeRubble(r, seed = 1) {
+  const g = new THREE.Group();
+  let s = (seed * 9301 + 49297) % 233280;
+  const rand = () => { s = (s * 9301 + 49297) % 233280; return s / 233280; };
+  const n = Math.round(10 + r * 2.5);
+  for (let i = 0; i < n; i++) {
+    const a = rand() * 6.28, d = Math.sqrt(rand()) * r * 0.95;
+    const m = new THREE.Mesh(rubbleGeo, rubbleMats[i % rubbleMats.length]);
+    const sz = 0.6 + rand() * 1.6;
+    m.scale.set(sz * (1 + rand()), sz * (0.4 + rand() * 0.6), sz);
+    m.position.set(Math.cos(a) * d, sz * 0.25, Math.sin(a) * d);
+    m.rotation.set(rand() * 0.8, rand() * 3, rand() * 0.8);
+    m.castShadow = true;
+    g.add(m);
+  }
+  const base = new THREE.Mesh(new THREE.CircleGeometry(r * 1.05, 18).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: '#6a6157' }));
+  base.position.y = 0.08;
+  g.add(base);
   return g;
 }
 

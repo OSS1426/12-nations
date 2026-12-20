@@ -8,16 +8,20 @@
 //   normal - also attacks by sea: warships, submarine and carrier missiles
 //   hard   - every means: earlier, bigger waves, missile salvos, hypersonic
 //            and nuclear strikes, hacking, paratroopers and full attacks
+//
+// Every level: more homes when units near the limit, gas fields searched at
+// sea and tapped with rigs, a second capitol (normal, hard: a third), and a
+// surrender when the last capitol is gone and the army with it.
 
 import { UNITS } from '../data/units.js';
-import { BUILDINGS, MAX_POPULATION } from '../data/buildings.js';
+import { BUILDINGS, MAX_POPULATION, MAX_CAPITOLS, CAPITOL_SPACING } from '../data/buildings.js';
 import { makeRng } from '../util/rng.js';
 import { MARKET } from '../data/resources.js';
 
 export const LEVELS = {
   easy: { naval: false, firstWave: 300, waveGap: 150, waveValue: 5500, think: 1.2, nuke: 0.15, strikes: ['nuclear', 'mirv', 'ballistic', 'slbm', 'cruise'] },
   normal: { naval: true, firstWave: 270, waveGap: 135, waveValue: 5000, think: 1.1, nuke: 0.2, strikes: ['nuclear', 'mirv', 'ballistic', 'slbm', 'bm_salvo', 'cruise', 'tomahawk'] },
-  hard: { naval: true, firstWave: 210, waveGap: 105, waveValue: 4200, think: 0.9, nuke: 0.45, all: true, strikes: ['nuclear', 'hpm', 'mirv', 'bm_salvo', 'ballistic', 'slbm', 'tomahawk', 'cruise'] },
+  hard: { naval: true, firstWave: 210, waveGap: 105, waveValue: 4200, think: 0.9, nuke: 0.45, all: true, strikes: ['hbomb', 'nuclear', 'hpm', 'mirv', 'bm_salvo', 'ballistic', 'slbm', 'tomahawk', 'cruise'] },
 };
 
 export class AIController {
@@ -33,12 +37,14 @@ export class AIController {
     this.nextWave = this.L.firstWave;
     this.nextScout = 25;
     this.nextNaval = this.L.firstWave + 60;
+    this.nextGasScout = 90;
+    this.nextMines = 400;
     this.waves = 0;
     if (state) Object.assign(this, state);
   }
 
   // What a checkpoint needs to carry on.
-  state() { return { nextWave: this.nextWave, nextScout: this.nextScout, nextNaval: this.nextNaval, waves: this.waves }; }
+  state() { return { nextWave: this.nextWave, nextScout: this.nextScout, nextNaval: this.nextNaval, nextGasScout: this.nextGasScout, nextMines: this.nextMines, waves: this.waves }; }
 
   update(dt) {
     this.t += dt;
@@ -59,6 +65,15 @@ export class AIController {
     if (!enemy) return;
     const time = m.time;
 
+    // ---- the last capitol has fallen: surrender when there is little left
+    // to fight with, otherwise fight on and raise a new capitol
+    if (p.headless) {
+      const fighters = mine.filter((e) => e.kind === 'unit' && e.weapon).length;
+      const canRebuild = mine.some((e) => e.def.builder) && p.stocks.treasury > (BUILDINGS.capitol.cost.treasury || 0) * 0.8;
+      if (!this.passive && fighters < 4 && !canRebuild && this.rng.chance(0.25)) { m.surrender(p.index); return; }
+      if (!p.fightOn) m.fightOn(p.index);
+    }
+
     // ---- world market: turn surpluses into money, cover shortfalls
     for (const k of Object.keys(MARKET)) {
       const floor = k === 'oil' || k === 'minerals' ? 900 : 700;
@@ -77,6 +92,11 @@ export class AIController {
     if (p.indices.health < 40 && count('hospital') < 2) urgent.push('hospital');
     // grow the population: homes when they are nearly full
     if (p.population > (p.housing || 0) * 0.85 && (p.housing || 0) < MAX_POPULATION && p.rates.food > 1 && p.rates.water > 1) urgent.push(p.stocks.treasury > 9000 ? 'complex' : 'house');
+    // homes also set the unit limit
+    const units = m.unitCount(p.index) + m.queuedUnits(p.index), ucap = m.unitCap(p.index);
+    if (!this.passive && units >= ucap - 4 && ucap < MAX_POPULATION && !urgent.includes('house') && !urgent.includes('complex')) urgent.push(p.stocks.treasury > 7000 ? 'complex' : 'house');
+    // no capitol: raise a new one first
+    if (p.headless) urgent.unshift('capitol');
     const plan = [
       ['mine', 1], ['factory', 1], ['radar', 1],
       [s.naval >= 55 ? 'shipyard' : 'sam_site', 1],
@@ -98,6 +118,8 @@ export class AIController {
       ['uranium_mine', this.L.all && p.profile.nuclear && time > 420 ? 1 : 0],
       ['enrichment', this.L.all && p.profile.nuclear && time > 480 ? 1 : 0],
       ['university', this.L.all && time > 300 ? 1 : 0],
+      // spread the government out: a second capitol (and a third on hard)
+      ['capitol', !this.passive && this.L.naval && time > 540 && p.stocks.treasury > 11000 ? Math.min(MAX_CAPITOLS, this.L.all ? 3 : 2) : 0],
     ];
     const building = (id) => mine.some((e) => e.defId === id && !e.constructed);
     const wanted = [...urgent.filter((id) => !building(id)).map((id) => [id, count(id) + 1]), ...plan].filter(([id, n]) => count(id) < n);
@@ -113,7 +135,7 @@ export class AIController {
         if (count(id) >= n) continue;
         const cost = BUILDINGS[id].cost;
         if ((p.stocks.treasury - (cost.treasury || 0)) < reserve || !m.canAfford(p, cost)) continue;
-        const spot = m.findBuildSpot(p.index, id, p.home, 16, 75, this.rng);
+        const spot = id === 'capitol' && count('capitol') ? m.findBuildSpot(p.index, id, p.home, CAPITOL_SPACING + 4, CAPITOL_SPACING + 70, this.rng) : m.findBuildSpot(p.index, id, p.home, 16, 75, this.rng);
         if (!spot) continue;
         const r = m.orderBuild(b.id, id, spot.x, spot.z);
         if (r.ok) { mine.push(r.site); break; }
@@ -122,7 +144,8 @@ export class AIController {
 
     // ---- production
     if (count('builder') < 2 && p.stocks.treasury > 600) {
-      const cap = m.get(p.capitolId);
+      // without a capitol, an army base trains builders
+      const cap = m.get(p.capitolId) || mine.find((e) => e.defId === 'army_base' && e.constructed);
       if (cap && !cap.queue.length) m.queueUnit(cap.id, 'builder');
     }
     const weights = {
@@ -131,6 +154,13 @@ export class AIController {
       corvette: s.naval * 0.6, destroyer: s.naval, submarine: s.naval * 0.6, supply_ship: 8, carrier: time > 480 ? s.naval * 0.3 : 0, landing_ship: 0,
       ssbn: this.L.all && time > 600 ? s.naval * 0.3 : 0,
       fighter: s.air, helicopter: s.air * 0.5, drone: 25, tanker: 6, aewc: 10, airlifter: this.L.all ? 10 : 4, stealth_bomber: time > (this.L.all ? 300 : 420) ? s.air * 0.3 : 0,
+      drone_boat: 8 + s.naval * 0.15,
+      // sweepers once enemy mines show up (hard keeps one anyway)
+      minesweeper: m.mines.some((mn) => mn.owner !== p.index && mn.seen.has(p.index)) ? 30 : this.L.all && time > 400 && count('minesweeper') < 1 ? 6 : 0,
+      // a gas carrier for each rig
+      gas_ship: (p.rigs || 0) > count('gas_ship') ? 60 : 0,
+      // a supply ship to build rigs once gas is found
+      supply_ship: 8 + (p.gasFound?.size && !count('supply_ship') ? 60 : 0),
     };
     if (this.L.naval) { weights.destroyer *= 1.4; weights.submarine *= 1.5; weights.carrier *= 1.5; }
     if (this.passive) for (const k of Object.keys(weights)) if (!['soldiers', 'aa_gun', 'tank'].includes(k)) weights[k] = 0;
@@ -181,6 +211,43 @@ export class AIController {
       }
     }
 
+    // ---- gas: search the sea for bubbles, then build a rig with a supply ship
+    if (!this.passive && time > this.nextGasScout && (p.gasFound?.size || 0) < 2) {
+      this.nextGasScout = time + 60;
+      const scout = mine.find((e) => e.kind === 'unit' && !e.order && (e.defId === 'drone_boat' || e.defId === 'drone' || e.defId === 'corvette' || e.defId === 'aewc'));
+      if (scout) {
+        for (let t = 0; t < 30; t++) {
+          const a = this.rng.next() * Math.PI * 2, r = 70 + this.rng.next() * 190;
+          const x = p.home.x + Math.cos(a) * r, z = p.home.z + Math.sin(a) * r;
+          if (m.world.inBounds(x, z) && m.world.isSea(x, z)) { m.orderMove([scout.id], x, z); break; }
+        }
+      }
+    }
+    if (!this.passive && p.gasFound?.size) {
+      const ship = mine.find((e) => e.def.seaBuilder && !e.order);
+      if (ship && m.canAfford(p, BUILDINGS.gas_rig.cost) && p.stocks.treasury > (BUILDINGS.gas_rig.cost.treasury || 0) + reserve) {
+        for (const id of p.gasFound) {
+          const f = m.gasFields.find((g) => g.id === id);
+          if (!f || m.rigOn(f)) continue;
+          if (m.orderBuild(ship.id, 'gas_rig', f.x, f.z).ok) break;
+        }
+      }
+    }
+
+    // ---- hard: a corvette lays a mine line off the home coast, facing the enemy
+    if (this.L.all && time > this.nextMines) {
+      this.nextMines = time + 300;
+      const cv = mine.find((e) => e.defId === 'corvette' && !e.order);
+      const c = cv && m.world.coastNear(p.home.x + (enemy.home.x - p.home.x) * 0.25, p.home.z + (enemy.home.z - p.home.z) * 0.25);
+      if (c && p.stocks.treasury > 4000) {
+        const dx = enemy.home.x - p.home.x, dz = enemy.home.z - p.home.z, d = Math.hypot(dx, dz) || 1;
+        const ox = c.x + (dx / d) * 16, oz = c.z + (dz / d) * 16;
+        const px = -dz / d, pz = dx / d;
+        const pts = [-1, 0, 1].map((k) => ({ x: ox + px * k * 30, z: oz + pz * k * 30 }));
+        m.useAbility(cv.id, 'mines', pts);
+      }
+    }
+
     // ---- scouting
     if (time > this.nextScout) {
       this.nextScout = time + 70;
@@ -204,6 +271,7 @@ export class AIController {
           if (!ab || ab.cd > 0 || ab.locked) continue;
           if (abId === 'nuclear' && (time < (this.L.all ? 600 : 900) || p.stability < 50 || !this.rng.chance(this.L.nuke * 0.2))) continue;
           if (abId === 'mirv' && (time < 600 || this.rng.chance(0.5))) continue;
+          if (abId === 'hbomb' && (time < 900 || p.stability < 50 || !this.rng.chance(this.L.nuke * 0.1))) continue;
           if (e.kind === 'building' && !e.constructed) continue;
           if (ab.surfaced && e.dived) continue;
           const t = targets.find((k) => Math.hypot(k.x - e.x, k.z - e.z) < ab.range);

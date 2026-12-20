@@ -73,8 +73,9 @@ export const api = {
     this._save({ ...this.account, player });
     return player;
   },
-  async updateProfile(nickname) {
-    const { player } = await this.call('updateProfile', { nickname });
+  // changes: a new nickname, or { nickname, lang }
+  async updateProfile(changes) {
+    const { player } = await this.call('updateProfile', typeof changes === 'string' ? { nickname: changes } : changes);
     this._save({ ...this.account, player });
     return player;
   },

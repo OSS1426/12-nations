@@ -19,6 +19,8 @@ import { HostSync, ClientSync } from './net/sync.js';
 import { NATIONS, nationProfile } from './data/nations.js';
 import { api } from './net/api.js';
 import { saveKey, readSave, writeSave, clearSave, serialize } from './game/save.js';
+import { listSlots, saveSlot } from './game/slots.js';
+import { initLang } from './i18n.js';
 
 const canvas = document.getElementById('scene');
 const uiRoot = document.getElementById('ui');
@@ -34,6 +36,9 @@ const look = setupScene(renderer, scene);
 const sound = new Sound();
 const unlock = () => sound.unlock();
 window.addEventListener('pointerdown', unlock);
+// Safari on iPhone and iPad only lets sound start when a touch ends
+window.addEventListener('pointerup', unlock);
+window.addEventListener('touchend', unlock);
 window.addEventListener('keydown', unlock);
 
 // Phones and tablets play in landscape: full screen and an orientation lock
@@ -41,12 +46,21 @@ window.addEventListener('keydown', unlock);
 if (mobile) {
   const landscape = () => {
     const el = document.documentElement;
-    const lock = () => screen.orientation?.lock?.('landscape').catch(() => {});
-    if (!document.fullscreenElement && el.requestFullscreen) el.requestFullscreen({ navigationUI: 'hide' }).then(lock, lock);
-    else lock();
+    const lock = () => { try { screen.orientation?.lock?.('landscape')?.catch?.(() => {}); } catch { /* not supported */ } };
+    const full = document.fullscreenElement || document.webkitFullscreenElement;
+    // Safari on iPhone has no full screen for pages: add the game to the Home Screen instead
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!full && req) {
+      try {
+        const r = req.call(el, { navigationUI: 'hide' });
+        if (r?.then) r.then(lock, lock); else lock();
+      } catch { lock(); }
+    } else lock();
   };
   window.addEventListener('pointerup', landscape, { once: true });
-  document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) window.addEventListener('pointerup', landscape, { once: true }); });
+  const again = () => { if (!document.fullscreenElement && !document.webkitFullscreenElement) window.addEventListener('pointerup', landscape, { once: true }); };
+  document.addEventListener('fullscreenchange', again);
+  document.addEventListener('webkitfullscreenchange', again);
 }
 
 // Signed-in players are signed out after 2 hours without any activity,
@@ -109,18 +123,30 @@ function showMenu(state = {}) {
     scene.add(root);
     app.preview = { root, world, angle: 0 };
   }
-  app.menus = new Menus(uiRoot, { onStart: startMatch, onIntro: playIntro, onResume: resumeSaved, sound, state, saved: savedGame() });
+  app.menus = new Menus(uiRoot, { onStart: startMatch, onIntro: playIntro, onResume: resumeSaved, onExit: leaveSite, sound, state, saved: savedGame() });
 }
 
 // ------------------------------------------------------------------ checkpoints
 const currentKey = () => saveKey(api.signedIn() ? api.player() : null);
 function savedGame() { return readSave(currentKey()); }
 function canSave() { const m = app.match; return !!(m && m.role === 'solo' && !m.tutorial && !m.over && m.local.alive && app.last?.kind === 'solo'); }
+function currentSave() {
+  const o = app.last;
+  return serialize(app.match, { power: o.power, nationId: o.nationId, opponentId: o.opponentId, level: o.level, ais: app.ais.map((a) => ({ index: a.index, state: a.state() })) });
+}
 function saveNow() {
   if (!canSave()) return false;
-  const o = app.last;
-  return writeSave(currentKey(), serialize(app.match, { power: o.power, nationId: o.nationId, opponentId: o.opponentId, level: o.level, ais: app.ais.map((a) => ({ index: a.index, state: a.state() })) }));
+  return writeSave(currentKey(), currentSave());
 }
+// The 3 save slots (online for signed-in players, so any device can load them).
+const slotSaves = {
+  list: () => listSlots(),
+  save: async (slot) => {
+    if (!canSave()) throw new Error('This battle cannot be saved now.');
+    saveNow();
+    return saveSlot(slot, currentSave());
+  },
+};
 function resumeSaved(save = savedGame()) {
   if (!save) return false;
   startMatch({ kind: 'solo', power: save.power, nationId: save.nationId, opponentId: save.opponentId, seed: save.seed, level: save.level, restore: save });
@@ -180,13 +206,11 @@ function startMatch(opts) {
   app.planner = new Planner(match);
   app.ctrl = new Controller({ match, rig: app.rig, camera, dom: canvas, planner: app.planner });
   if (kind === 'tutorial') app.tutorial = new Tutorial({ match, ctrl: app.ctrl, rig: app.rig });
-  app.hud = new HUD({ root: uiRoot, overlay, match, ctrl: app.ctrl, rig: app.rig, planner: app.planner, camera, onQuit: quit, onRematch: rematch, onSave: kind === 'solo' ? saveNow : null, onExitYes: exitYes, sound, tutorial: app.tutorial });
+  app.hud = new HUD({ root: uiRoot, overlay, match, ctrl: app.ctrl, rig: app.rig, planner: app.planner, camera, onQuit: quit, onRematch: rematch, onSave: kind === 'solo' ? saveNow : null, saves: kind === 'solo' ? slotSaves : null, onExitYes: leaveSite, sound, tutorial: app.tutorial });
   app.tutorial?.attach(app.hud);
   const aiState = (i) => opts.restore?.ais?.find((a) => a.index === i)?.state || null;
   app.ais = match.players.filter((p) => p.ai).map((p) => new AIController(match, p.index, { passive: kind === 'tutorial', level: opts.level || 'easy', state: aiState(p.index) }));
   hookEffects(match);
-  // the back button asks before leaving; a refresh picks the battle up again
-  try { if (!history.state?.inGame) history.pushState({ inGame: true }, ''); } catch { /* history unavailable (embedded) */ }
   autosaveT = 0;
   if (kind === 'solo') {
     try { sessionStorage.setItem('12n-live', '1'); } catch { /* storage unavailable */ }
@@ -267,24 +291,74 @@ function endMatch() {
 function quit() { saveNow(); endMatch(); showMenu(); }
 function rematch() { const o = app.last; clearSave(currentKey()); endMatch(); startMatch({ ...o, seed: Math.floor(Math.random() * 1e9) }); }
 
-// "Exit the game?" Yes: save, end the battle and leave the page, as the back
-// button would have. With no page to go back to, the title screen stays.
-function exitYes() {
-  saveNow();
-  endMatch();
-  showMenu();
-  leaving = true;
-  setTimeout(() => { try { history.go(-2); } catch { /* history unavailable */ } }, 60);
-  setTimeout(() => { leaving = false; }, 800);
+// ------------------------------------------------------------------ back button
+// The game behaves like an app: the phone's back button (or the browser's
+// back arrow) steps back inside the game: it closes a dialog, cancels an
+// order, goes back one menu screen, or asks "Exit?" on the start menu and in
+// battle. The page keeps up to two extra history entries for this. Each is
+// added during a tap or key press, because browsers skip entries that a page
+// adds on its own, which is why the back button used to leave the page.
+const GUARDS = 2;
+const nav = { depth: 0, leaving: false };
+const depthNow = () => (history.state && typeof history.state.g12 === 'number' ? history.state.g12 : 0);
+function arm(e) {
+  if (nav.leaving) return;
+  if (e.type === 'keydown' && (e.repeat || e.key === 'Escape' || e.key === 'Tab')) return;
+  if (navigator.userActivation && !navigator.userActivation.isActive) return;
+  nav.depth = depthNow();
+  if (nav.depth >= GUARDS) return;
+  try { history.pushState({ g12: nav.depth + 1 }, ''); nav.depth += 1; } catch { /* history unavailable (embedded) */ }
 }
-let leaving = false;
+window.addEventListener('click', arm, true);
+window.addEventListener('keydown', arm, true);
 window.addEventListener('popstate', () => {
-  if (leaving) return;
-  if (app.match && !app.match.over) {
-    try { history.pushState({ inGame: true }, ''); } catch { /* history unavailable */ }
-    app.hud?.exitModal();
-  }
+  const d = depthNow();
+  const back = d < nav.depth;
+  nav.depth = d;
+  if (nav.leaving || !back) return;
+  appBack();
 });
+window.addEventListener('pageshow', (e) => { if (e.persisted) { nav.leaving = false; nav.depth = depthNow(); } });
+// Last line of defence in a battle: if the browser leaves some other way (the
+// back button's history list, closing the tab), it asks first where it can.
+// The battle is saved either way.
+window.addEventListener('beforeunload', (e) => {
+  if (nav.leaving || !app.match || app.match.over || !app.match.local?.alive) return;
+  saveNow();
+  e.preventDefault();
+  e.returnValue = '';
+});
+
+function appBack() {
+  if (app.intro) { app.intro.end?.(); return; }
+  if (app.match) { app.hud?.back(); return; }
+  app.menus?.back();
+}
+
+// EXIT: save, then leave the page as the back button would. Where there is no
+// page to go back to and the browser won't close the tab, say it's safe to.
+function leaveSite() {
+  saveNow();
+  if (app.match) { endMatch(); showMenu(); }
+  nav.leaving = true;
+  let gone = false;
+  const off = () => { gone = true; };
+  window.addEventListener('pagehide', off, { once: true });
+  const steps = depthNow() + 1;
+  try { if (history.length > steps) history.go(-steps); } catch { /* history unavailable */ }
+  setTimeout(() => {
+    if (gone) return;
+    try { window.close(); } catch { /* not allowed */ }
+    setTimeout(() => {
+      if (gone) return;
+      window.removeEventListener('pagehide', off);
+      nav.leaving = false;
+      app.menus?.dispose();
+      app.menus = null;
+      showMenu({ screen: 'closed' });
+    }, 400);
+  }, 700);
+}
 
 // Autosave every 30 seconds of play, and whenever the page is hidden or closed.
 let autosaveT = 0;
@@ -356,6 +430,7 @@ if (ticker) {
 // Keep the menu position if the page is reloaded by a new version.
 function boot(saved = {}) {
   document.getElementById('boot')?.remove();
+  initLang();
   const keep = saved.menu && saved.menu.screen !== 'loading' ? saved.menu : {};
   let seen = true, live = false;
   try { seen = localStorage.getItem('12n-intro') === '1'; live = sessionStorage.getItem('12n-live') === '1'; } catch { /* storage unavailable */ }

@@ -2,7 +2,9 @@
 
 A 3D, mobile-friendly, real-time geopolitical strategy game for the browser, built with Three.js. Twelve fictional superpowers, procedurally generated flags and maps, and an economy where every action has a cost.
 
-This is **build 4**: Solo Mode against the computer (Easy, Normal or Hard), a Tutorial, accounts and lobbies on Google Sheets, and live Rivals battles for 2 to 12 players. It has music and sound effects, an opening cinematic (`media/12-nations-intro.mp4` is the same intro as a video), and Solo battles are saved on the device so a refresh or the back button never loses a game. See `3d_geopolitical_strategy_game_design_prompt.md` for the full brief.
+This is **build 5**: Solo Mode against the computer (Easy, Normal or Hard) for signed-in players, a Tutorial, accounts and lobbies on Google Sheets, and live Rivals battles for 2 to 12 players. The interface speaks English, Arabic, Hebrew and Thai. Players keep 3 saved battles on the game server and can load them on any device. It has music and sound effects, an opening cinematic (`media/12-nations-intro.mp4` is the same intro as a video), and the back button behaves like an app's: it never leaves the game without asking. See `3d_geopolitical_strategy_game_design_prompt.md` for the full brief.
+
+It runs in Chrome, Edge, Firefox, Safari (Mac, iPhone and iPad) and Samsung Internet. On iPhone, Safari has no full screen for web pages: add the game to the Home Screen (Share > Add to Home Screen) and it opens full screen.
 
 ## Run it
 
@@ -27,11 +29,11 @@ No build step is needed. Three.js is bundled in `js/lib`, so nothing loads from 
 Without a server the game runs offline: players are guests and only Solo works. To switch on accounts and Rivals lobbies:
 
 1. Create a Google Sheet, open **Extensions > Apps Script**, and paste in `server/Code.gs`.
-2. Run the `setup` function once and allow access. It creates the Players, Sessions, Lobbies and LobbyPlayers tabs.
+2. Run the `setup` function once and allow access. It creates the Players, Sessions, Lobbies and LobbyPlayers tabs. The Saves tab (saved battles) is added by itself the first time someone saves.
 3. **Deploy > New deployment > Web app**, with **Execute as: Me** and **Who has access: Anyone**.
 4. Paste the Web app URL (ending in `/exec`) into `apiUrl` in `js/config.js`.
 
-After changing the script, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same. **Build 4 changed `server/Code.gs`** (it fixes the "Server error" when the host starts a Rivals match): paste the new file over the old one and publish a new version this way.
+After changing the script, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same. **Build 5 changed `server/Code.gs`** (3 saved battles per player, and each player's language): paste the new file over the old one and publish a new version this way. Existing tabs are kept; a missing column or tab is added by itself.
 
 What the server does:
 
@@ -39,6 +41,7 @@ What the server does:
 - Passwords are stored only as salted, peppered, iterated HMAC-SHA256 hashes. Nobody can read them, including the Sheet's owner.
 - Three wrong passwords in a row lock the account and email a 6-digit code (valid 15 minutes, 5 tries). The code opens a one-time page to set a new password, which unlocks the account and signs out other devices. "Forgot password?" uses the same code. The brief's "view current password for 15 seconds" option is left out on purpose, because it would need readable passwords.
 - Rivals lobbies: 6-character invitation codes, 2 to 12 players, one nation per player, and the brief's rule that the host can start early only if every joined player approves.
+- Saved battles: 3 slots per player in the Saves tab, compressed, so a battle saved on a phone loads on a computer. The player's language is kept in the Players tab.
 - Limits: a Gmail account can email 100 recipients a day from scripts, so at most 100 codes a day.
 
 ### How live Rivals battles work
@@ -62,18 +65,27 @@ What the server does:
 | Patrol between two points | **Patrol**, then tap the end point | **Patrol**, then click the end point |
 | 360° camera | The camera button in the corner, with something selected | Same; drag to orbit; Esc to exit |
 
-New players can start the **Tutorial** from the title screen: 13 short steps in a real match against a computer that holds back until training ends.
+The start menu has **CONTINUE** (when a battle is waiting), **PLAY**, **LOAD GAME**, **TUTORIAL**, **PROFILE** (or **SIGN IN** and **CREATE ACCOUNT**), **WATCH INTRO** and **EXIT**. Playing needs an account; the Tutorial is open to everyone. New players can start the **Tutorial**: 13 short steps in a real match against a computer that holds back until training ends.
+
+**Language:** the globe button on the start menu, or Profile > Language: English, العربية (Arabic), עברית (Hebrew) or ไทย (Thai). Arabic and Hebrew read right to left. Signed-in players keep their language on every device.
 
 Buttons are icons with short labels. Hover (or press and hold on a phone) to read the full description. On phones the game runs full screen in landscape and the controls scale to the screen.
 
 - **Attack with everything selected:** select several units and attack. When they can attack in more than one way (guns, missiles, a nuclear strike) you pick the weapon, or **Auto** for each unit's best. Submarines and missile launchers fire their missiles at targets their guns can't reach.
-- **Salvos:** Tomahawks (carrier), HPM (secret missile base) and the nuclear submarine's ballistic missiles fire several at once. Tap up to the salvo size of targets, then **Fire**, or **×N here** to put them all on one target.
-- **Full Attack** (left rail): every unit and facility that can fire attacks the spot you tap with its default weapon.
+- **Salvos:** Tomahawks (carrier), HPM (secret missile base), ballistic missiles and the nuclear submarine fire several at once. Set how many with − and +, tap one or more targets, then **Fire N**.
+- **Full Attack** (left rail): every unit and facility that can reach the spot you tap attacks it with its basic weapon, keeping to about three quarters of your money. Nuclear and hydrogen bombs are never part of it.
 - **Recall air** (left rail, or **Base** on selected aircraft): aircraft fly to the nearest airbase or carrier with room and stay parked to save fuel. If that base or carrier drops to 20% health, its aircraft scramble.
 - **Nuclear weapons** need enriched uranium (U-235) from a **Uranium mine** and an **Enrichment plant**, cost far more, and each launcher can fire one every 30 minutes. A blast leaves a crater with rubble and a radioactive zone for 10 seconds.
+- **Hydrogen bomb** (stealth bomber, nuclear nations): $22,000, twice a nuclear missile's blast with several shockwaves. The bomber has to fly over the target.
+- **Sea mines:** a corvette lays a mine every half ship-width ($200 each) along a course you draw on the sea, with curves. Only you see your mines (faint red flashes), and the corvette replaces any that go off. A **Minesweeper (MSS)** finds and clears enemy mines for $400 each.
+- **Gas:** each map has 2 gas fields at sea per player, shown by bubbles that aircraft and ships find. A supply ship builds a rig on a field, and up to 3 gas carriers ship the gas to your shipyard for $5,000 a load.
+- **Drone boats** (shipyard): like armed drones, at sea.
+- **Capitols:** build up to 3, at least 90 apart. If one falls the government moves to another. When the last one falls you choose to surrender or fight on to your last unit; a builder can raise a new capitol meanwhile.
+- **Demolish:** any building but a capitol. Its rubble stays until a builder clears it, which returns 70% of what it cost.
 - **Hack** (university): answer a question about a rival's forces right now. A correct answer shuts their power plants and blinds their air defence for 1 minute.
-- **Population:** at most 500 people and 50 buildings. A **House** homes 25, a **Complex** 100. Losing homes frustrates people, which lowers stability and slows unit production.
-- **Saving:** Solo battles save every 30 seconds, when the page is hidden, from the menu (**Save game**) and when you leave. After a refresh the battle continues; after signing in later the title screen offers to continue it. The phone's back button asks "Exit the game?" first.
+- **Units and buildings:** the top bar counts both. Homes set the unit limit: the Capitol houses 150 units, each **House** 25 and each **Residential complex** 100, up to 500; at most 50 buildings. Losing homes frustrates people, which lowers stability and slows unit production.
+- **Saving:** Solo battles save every 30 seconds on the device, when the page is hidden and when you leave; after a refresh the battle continues, and **CONTINUE** on the start menu picks it up. **Save game** in the battle menu keeps up to 3 battles in your account, which **LOAD GAME** opens on any device.
+- **Back button:** the phone's back button (or the browser's) steps back like an app: it closes a panel or clears the selection, and in battle asks **Exit the battle?** (keep playing, main menu, or exit the game). On the start menu it asks **Exit 12 Nations?**.
 - **Auto sign-out:** after 2 hours without activity, but never during a battle.
 
 - **Builder:** builds everything. Select it, pick a building, tap inside your territory. Place more buildings to queue them; the builder works through the list, and × on a job cancels it with a refund. Idle builders repair the nearest damaged building by themselves.
@@ -85,7 +97,7 @@ Buttons are icons with short labels. Hover (or press and hold on a phone) to rea
 - **Air defence network:** radars and AEW&C planes detect aircraft and missiles far beyond eyesight. SAM and ABM batteries can only fire at what your network detects.
 - **Aircraft** have fuel. They return to an airbase, a carrier or the Capitol's airstrip to refuel, and tankers refuel them in flight.
 - **Battle planner:** turn on Plan mode, then give orders. Each order becomes a numbered step with an optional delay. Press **Command** to launch the whole operation, then use **Hotspots** to watch and reinforce.
-- **Win** by destroying the enemy Capitol. You can surrender from the menu.
+- **Win** by destroying the enemy Capitols, then any units they fight on with. You can surrender from the menu.
 
 ### Power modes
 
@@ -113,6 +125,10 @@ js/game/effects.js    explosions, smoke trails and other particles
 js/game/tutorial.js   in-game tutorial
 js/game/intro.js      opening cinematic
 js/game/save.js       Solo checkpoints on the device (save, refresh, continue)
+js/game/slots.js      the 3 saved battles in the player's account
+js/i18n.js            interface languages
+js/lang/              Arabic, Hebrew and Thai text
+js/compat.js          small fill-ins for older Safari and Samsung Internet
 js/audio/sound.js     music and sound effects, made in the browser (no audio files)
 js/net/api.js         client for the Apps Script server
 js/net/link.js        Rivals connection: Apps Script relay and direct WebRTC link
@@ -120,10 +136,10 @@ js/net/sync.js        Rivals battle sync between host and players
 server/Code.gs        the Apps Script server: accounts, lobbies and the battle relay (paste into Apps Script)
 media/                the intro as a video and the app icons
 manifest.json         full-screen landscape web app settings
-js/lib/               three.js r187 (MIT)
+js/lib/               three.js r187 (MIT), and ES Module Shims (MIT) for older Safari
 ```
 
-To rebalance the game, edit the numbers in `js/data/`.
+To rebalance the game, edit the numbers in `js/data/`. To change a translation, edit `js/lang/<code>.js`: each line is the English text and its translation.
 
 ## Next steps
 

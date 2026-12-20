@@ -38,7 +38,7 @@ export function serialize(m, meta) {
     stocks: p.stocks, indices: p.indices, indexTarget: p.indexTarget, population: r2(p.population), stability: r2(p.stability),
     housing: p.housing, frustration: r2(p.frustration), outrage: r2(p.outrage), weariness: r2(p.weariness), upgrades: p.upgrades,
     stats: p.stats, alive: p.alive, fallen: p.fallen || null, capitolId: p.capitolId, home: p.home, hackedUntil: p.hackedUntil || 0,
-    known: [...p.known.entries()],
+    known: [...p.known.entries()], gasFound: [...p.gasFound], headless: !!p.headless, fightOn: !!p.fightOn,
   }));
   const entities = [];
   for (const e of m.entities.values()) {
@@ -66,11 +66,17 @@ export function serialize(m, meta) {
     if (e.jobs?.length) d.j = e.jobs;
     if (e.kamikaze) d.kz = 1;
     if (e.salvoQ?.length) d.sq = e.salvoQ;
+    if (e.layQ?.length) d.lq = e.layQ;
+    if (e.relay?.length) d.rl = e.relay;
+    if (e.gas) d.gs = r2(e.gas);
+    if (e.load) d.lo = e.load;
     entities.push(d);
   }
   return {
     v: VERSION, at: Date.now(), kind: 'solo', power: meta.power, seed: m.seed, nationId: meta.nationId, opponentId: meta.opponentId,
     level: meta.level || 'normal', time: r2(m.time), players, entities, craters: m.craters || [],
+    mines: m.mines.map((mn) => [mn.id, mn.owner, mn.x, mn.z, mn.layer, [...mn.seen]]),
+    rubble: m.rubble.map((rb) => ({ id: rb.id, owner: rb.owner, x: rb.x, z: rb.z, r: rb.r, defId: rb.defId, value: rb.value, work: rb.work, progress: r2(rb.progress) })),
     radZones: m.radZones.map((z) => ({ ...z, until: r2(z.until - m.time) })), ais: meta.ais || [],
     summary: { you: m.local.nation.name, foe: m.players.find((p) => p !== m.local)?.nation.name || '', minutes: Math.floor(m.time / 60) },
   };
@@ -100,7 +106,11 @@ export function restoreInto(m, s) {
       if (d.j) e.jobs = d.j;
       e.kamikaze = !!d.kz;
       if (d.sq) { e.salvoQ = d.sq; e.salvoT = 0.5; }
+      if (d.lq) e.layQ = d.lq;
+      if (d.rl) e.relay = d.rl;
+      if (d.lo) e.load = d.lo;
     }
+    if (d.gs) e.gas = d.gs;
     e.heading = d.h;
     e.hp = d.hp;
     if (d.q) e.queue = d.q;
@@ -118,9 +128,11 @@ export function restoreInto(m, s) {
       stocks: { uranium: 0, enriched: 0, ...d.stocks }, indices: d.indices, indexTarget: d.indexTarget, population: d.population, stability: d.stability,
       housing: d.housing, frustration: d.frustration || 0, outrage: d.outrage || 0, weariness: d.weariness || 0, upgrades: d.upgrades,
       stats: d.stats, alive: d.alive, fallen: d.fallen, capitolId: d.capitolId, home: d.home, hackedUntil: (d.hackedUntil || 0),
-      known: new Map(d.known || []),
+      known: new Map(d.known || []), gasFound: new Set(d.gasFound || []), headless: !!d.headless, fightOn: !!d.fightOn,
     });
   });
+  m.mines = (s.mines || []).map(([id, owner, x, z, layer, seen]) => { m._takeId({ id }); return { id, owner, x, z, layer, seen: new Set(seen || []) }; });
+  for (const rb of s.rubble || []) m.addRubble(rb);
   m.radZones = (s.radZones || []).map((z) => ({ ...z, until: m.time + z.until }));
   for (const p of m.players) if (p.alive) m._economyTick(p, 0);
 }

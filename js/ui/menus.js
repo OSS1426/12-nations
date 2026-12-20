@@ -1,27 +1,32 @@
 // Menu flow from the brief: (account) -> Power Mode -> Game Mode -> Nation -> battle,
 // plus the Rivals lobby. Accounts and lobbies need the game server (server/Code.gs);
-// without it the game runs offline as a guest with Solo only.
+// with it, playing needs an account; without it the game runs offline as a
+// guest with Solo only. The start menu: CONTINUE, PLAY, LOAD GAME, TUTORIAL,
+// PROFILE (or SIGN IN), WATCH INTRO and EXIT.
 
 import { NATIONS, NATION_BY_ID, EQUAL_STATS } from '../data/nations.js';
 import { UNITS } from '../data/units.js';
 import { drawFlag } from '../flags.js';
 import { icon, esc } from './icons.js';
 import { api, canStartLobby, isInviteCode } from '../net/api.js';
+import { listSlots, loadSlot, deleteSlot, savedAgo } from '../game/slots.js';
+import { LANGS, currentLang, setLang } from '../i18n.js';
 
 const STEPS = ['power', 'game', 'nation'];
 const STEP_NAMES = { power: 'Power mode', game: 'Game mode', nation: 'Nation' };
 const BACK = {
   signin: 'title', register: 'title', forgot: 'signin', code: 'signin', newpass: 'signin', profile: 'title',
-  power: 'title', game: 'power', nation: 'game', rivals: 'game',
+  power: 'title', game: 'power', nation: 'game', rivals: 'game', load: 'title', closed: 'title',
 };
 const POLL_MS = 4000;
 
 export class Menus {
-  constructor(root, { onStart, onIntro = null, onResume = null, sound = null, state = {}, saved = null }) {
+  constructor(root, { onStart, onIntro = null, onResume = null, onExit = null, sound = null, state = {}, saved = null }) {
     this.root = root;
     this.onStart = onStart;
     this.onIntro = onIntro;
     this.onResume = onResume;
+    this.onExit = onExit;
     this.saved = saved;     // a Solo checkpoint to offer on the title screen
     this.sound = sound;
     let level = 'normal';
@@ -36,7 +41,11 @@ export class Menus {
     if (s.screen === 'loading') s.screen = s.rivalsPlayers ? 'rivals' : 'nation';
     delete s.rivalsPlayers;
     delete s.tutorial;
+    delete s.slots;
+    delete s.exitAsk;
     if (!api.online() && ['signin', 'register', 'forgot', 'profile', 'lobby'].includes(s.screen)) s.screen = 'title';
+    // with the game server, battles need an account
+    if (api.online() && !api.signedIn() && ['power', 'game', 'nation', 'rivals', 'load'].includes(s.screen)) s.screen = 'title';
 
     this._click = (e) => {
       const b = e.target.closest('[data-go]');
@@ -56,7 +65,7 @@ export class Menus {
     this.render();
 
     if (api.signedIn()) {
-      api.refresh().then(() => { if (this.state.screen === 'title') this.render(); }).catch((err) => {
+      api.refresh().then(() => { this.followLang(); if (this.state.screen === 'title') this.render(); }).catch((err) => {
         if (err.code === 'signed_out') { this.notice = { text: err.message }; this.render(); }
       });
     }
@@ -70,18 +79,62 @@ export class Menus {
     this.disposed = true;
   }
 
+  // The account's language follows the player to every device.
+  followLang() {
+    const want = api.player()?.lang;
+    if (want && want !== currentLang()) setLang(want).then(() => { if (!this.disposed) this.render(); }).catch(() => {});
+  }
+
+  // Battles need an account when the game server is connected.
+  needAccount(after) {
+    if (!api.online() || api.signedIn()) return false;
+    this.state.after = after;
+    this.state.screen = 'signin';
+    this.notice = { text: 'Sign in to play. New here? Create an account: it takes a minute.' };
+    return true;
+  }
+
+  // The phone's back button: one step back, or the exit question on the start menu.
+  back() {
+    const s = this.state;
+    if (s.exitAsk) { s.exitAsk = false; this.render(); return; }
+    if (s.screen === 'loading' || s.screen === 'closed') return;
+    if (s.screen === 'title') { s.exitAsk = true; this.render(); return; }
+    this.go('back', {});
+  }
+
   go(action, d, el) {
     const s = this.state;
     switch (action) {
-      case 'play': s.screen = 'power'; break;
-      case 'guest': s.guest = true; s.screen = 'power'; break;
+      case 'play': case 'guest': if (!this.needAccount('power')) s.screen = 'power'; break;
+      case 'load': if (!this.needAccount('load')) { s.screen = 'load'; s.slots = null; s.slotsErr = null; s.confirmDel = null; } break;
+      case 'load-slot': this.task(el, () => loadSlot(+d.v), (save) => (save ? this.startSave(save) : this.say('That save slot is empty.'))); return;
+      case 'del-slot': {
+        if (s.confirmDel !== +d.v) { s.confirmDel = +d.v; break; }
+        s.confirmDel = null;
+        this.task(el, () => deleteSlot(+d.v), () => { s.slots = null; this.render(); });
+        return;
+      }
+      case 'exit': s.exitAsk = true; break;
+      case 'exit-no': s.exitAsk = false; break;
+      case 'exit-yes': s.exitAsk = false; this.render(); this.onExit?.(); return;
+      case 'reopen': s.screen = 'title'; break;
+      case 'language': s.langFrom = s.screen; s.screen = 'language'; break;
+      case 'lang': {
+        const id = d.v;
+        setLang(id).then(() => {
+          if (!this.disposed) this.render();
+        }).catch(() => this.say('That language could not be loaded. Check your connection.'));
+        if (api.signedIn()) api.updateProfile({ lang: id }).catch(() => { /* kept on this device */ });
+        return;
+      }
       case 'signin': s.after = d.after || null; s.screen = 'signin'; break;
       case 'register': s.screen = 'register'; break;
       case 'forgot': s.screen = 'forgot'; break;
       case 'profile': s.screen = 'profile'; break;
       case 'back':
         if (s.screen === 'lobby') { this.leaveLobby(); return; }
-        s.screen = BACK[s.screen] || 'title';
+        s.screen = s.screen === 'language' ? s.langFrom || 'title' : BACK[s.screen] || 'title';
         break;
       case 'power': s.power = d.v; s.screen = 'game'; break;
       case 'game': s.game = d.v; s.screen = d.v === 'rivals' ? 'rivals' : 'nation'; break;
@@ -92,6 +145,7 @@ export class Menus {
       case 'players': s.players = Math.max(2, Math.min(12, s.players + Number(d.v))); break;
       case 'deploy': {
         if (!s.nationId) return;
+        if (this.needAccount('power')) break;
         const others = NATIONS.filter((n) => n.id !== s.nationId);
         const opponentId = others[Math.floor(Math.random() * others.length)].id;
         s.screen = 'loading';
@@ -172,11 +226,14 @@ export class Menus {
           s.guest = false;
           s.screen = s.after || 'title';
           s.after = null;
+          s.slots = null;
+          this.followLang();
           break;
         case 'register':
           await api.register({ firstName: f.firstName, lastName: f.lastName, dob: f.dob, email: f.email, nickname: f.nickname, password: f.password });
           s.guest = false;
-          s.screen = 'title';
+          s.screen = s.after || 'title';
+          s.after = null;
           this.notice = { text: `Welcome, ${api.player().nickname}. Your account is ready.`, kind: 'ok' };
           break;
         case 'forgot': {
@@ -249,10 +306,34 @@ export class Menus {
     el.textContent = text;
   }
 
+  startSave(save) {
+    const s = this.state;
+    Object.assign(s, { screen: 'loading', nationId: save.nationId, opponentId: save.opponentId, tutorial: false });
+    this.render();
+    setTimeout(() => this.onResume?.(save), 60);
+  }
+
+  fetchSlots() {
+    if (this.slotsBusy) return;
+    this.slotsBusy = true;
+    const s = this.state;
+    listSlots().then((list) => { s.slots = list; s.slotsErr = null; }).catch((err) => {
+      if (err.code === 'signed_out') { this.slotsBusy = false; this.toSignIn(err.message); return; }
+      s.slots = [];
+      s.slotsErr = err.message;
+    }).finally(() => {
+      this.slotsBusy = false;
+      if (!this.disposed && s.screen === 'load') this.render();
+    });
+  }
+
   render() {
     const s = this.state;
     const html = {
       title: () => this.title(),
+      load: () => this.loadGame(),
+      language: () => this.language(),
+      closed: () => this.closed(),
       signin: () => this.signin(),
       register: () => this.register(),
       forgot: () => this.forgot(),
@@ -266,8 +347,9 @@ export class Menus {
       lobby: () => this.lobby(),
       loading: () => this.loading(),
     }[s.screen]?.() ?? this.title();
-    this.root.innerHTML = `<div class="menu screen-${s.screen}">${html}</div>`;
+    this.root.innerHTML = `<div class="menu screen-${s.screen}">${html}</div>${s.exitAsk ? this.exitAsk() : ''}`;
     this.notice = null;
+    if (s.screen === 'load' && !s.slots) this.fetchSlots();
     if (s.screen === 'lobby' && s.lobby?.status === 'open') this.startPolling(); else this.stopPolling();
     const first = this.root.querySelector('form [autofocus]');
     if (first && matchMedia('(pointer: fine)').matches) first.focus();
@@ -292,48 +374,114 @@ export class Menus {
 
   // ---------------------------------------------------------------- title + accounts
 
+  // The start menu.
   title() {
     const online = api.online();
     const player = api.signedIn() ? api.player() : null;
-    let actions, foot;
-    if (!online) {
-      actions = '<button class="btn primary big" data-go="play">Play</button>';
-      foot = `<p class="guest">${icon('nation')} Playing offline as a guest: Solo only.</p>`;
-    } else if (player) {
-      actions = `<button class="btn primary big" data-go="play">Play</button>
-        <button class="btn big ghost" data-go="profile">${icon('user')} Profile</button>`;
-      foot = `<p class="guest">${icon('user')} <span>Signed in as <b>${esc(player.nickname)}</b></span></p>`;
-    } else {
-      actions = `<button class="btn primary big" data-go="signin">Sign in</button>
-        <button class="btn big" data-go="register">Create account</button>`;
-      foot = '<p class="guest"><button class="linkbtn" data-go="guest">Play Solo as a guest</button></p>';
-    }
+    const sv = this.saved && (!online || player) ? this.saved : null;
+    const account = player
+      ? `<button class="btn big" data-go="profile">${icon('user')}<span>PROFILE</span></button>`
+      : online ? `<button class="btn big" data-go="signin">${icon('user')}<span>SIGN IN</span></button>
+        <button class="btn big" data-go="register">${icon('plus')}<span>CREATE ACCOUNT</span></button>` : '';
+    const who = player ? `${icon('user')} <span>Signed in as <b>${esc(player.nickname)}</b></span>`
+      : online ? `${icon('user')} <span>Sign in or create an account to play</span>` : `${icon('nation')} <span>Playing offline: Solo only</span>`;
     return `<div class="title">
-      <div class="flags">${NATIONS.map((n) => `<img alt="" src="${drawFlag(n, 96).url}">`).join('')}</div>
-      <h1>12 Nations</h1>
-      <p class="tagline">Command one of twelve superpowers in a real-time war for survival. Every missile, every tank, every hospital has a price.</p>
-      ${this.noticeHtml()}
-      ${this.continueCard()}
-      <div class="row center">${actions}</div>
-      ${foot}
-      <div class="row center extras">
-        <button class="btn ghost" data-go="tutorial">${icon('book')} Tutorial</button>
-        <button class="btn ghost" data-go="intro">${icon('film')} Watch intro</button>
-        <button class="ibtn" data-go="sound" aria-label="${this.sound?.muted ? 'Turn sound on' : 'Turn sound off'}" title="Sound effects">${icon(this.sound?.muted ? 'mute' : 'sound')}</button>
-        <button class="ibtn ${this.sound && !this.sound.musicOn ? 'off' : ''}" data-go="music" aria-label="${this.sound?.musicOn ? 'Turn music off' : 'Turn music on'}" title="Music">${icon('music')}</button>
+      <div class="brand">
+        <div class="flags">${NATIONS.map((n) => `<img alt="" src="${drawFlag(n, 96).url}">`).join('')}</div>
+        <h1>12 Nations</h1>
+        <p class="tagline">Command one of twelve superpowers in a real-time war for survival. Every missile, every tank, every hospital has a price.</p>
+      </div>
+      <div class="startcol">
+        ${this.noticeHtml()}
+        <nav class="startmenu" aria-label="Start menu">
+          ${sv ? `<button class="btn big cont" data-go="continue">${icon('play')}<span>CONTINUE<small>${esc(sv.summary?.you || '')} vs ${esc(sv.summary?.foe || '')} · ${sv.summary?.minutes ?? 0} min in · saved ${savedAgo(sv.at)}</small></span></button>` : ''}
+          <button class="btn primary big" data-go="play">${icon('play')}<span>PLAY</span></button>
+          <button class="btn big" data-go="load">${icon('load')}<span>LOAD GAME</span></button>
+          <button class="btn big" data-go="tutorial">${icon('book')}<span>TUTORIAL</span></button>
+          ${account}
+          <button class="btn big" data-go="intro">${icon('film')}<span>WATCH INTRO</span></button>
+          <button class="btn big exit" data-go="exit">${icon('exit')}<span>EXIT</span></button>
+        </nav>
+        <div class="row center extras">
+          <p class="guest">${who}</p>
+          <button class="ibtn" data-go="language" aria-label="Language" title="Language">${icon('globe')}</button>
+          <button class="ibtn" data-go="sound" aria-label="${this.sound?.muted ? 'Turn sound on' : 'Turn sound off'}" title="Sound effects">${icon(this.sound?.muted ? 'mute' : 'sound')}</button>
+          <button class="ibtn ${this.sound && !this.sound.musicOn ? 'off' : ''}" data-go="music" aria-label="${this.sound?.musicOn ? 'Turn music off' : 'Turn music on'}" title="Music">${icon('music')}</button>
+        </div>
+        ${iphoneBrowser() ? '<p class="ioshint">On iPhone, tap Share, then Add to Home Screen, to play full screen.</p>' : ''}
       </div>
     </div>`;
   }
 
-  // Offer to continue the last Solo battle (after sign-in, or as a guest).
-  continueCard() {
+  // "Exit 12 Nations?" over the start menu.
+  exitAsk() {
+    return `<div class="menu-modal" role="dialog" aria-modal="true"><div class="card">
+      <h2>EXIT 12 NATIONS?</h2>
+      <p>Your battles are saved. Come back any time.</p>
+      <div class="row">
+        <button class="btn ghost" data-go="exit-no">NO</button>
+        <button class="btn primary" data-go="exit-yes">${icon('exit')} YES, EXIT</button>
+      </div>
+    </div></div>`;
+  }
+
+  // After EXIT, when the browser keeps the page open.
+  closed() {
+    return `<div class="title closed">
+      <h1>12 Nations</h1>
+      <p class="tagline">You left the game. You can close this tab or app now.</p>
+      <div class="row center"><button class="btn primary big" data-go="reopen">${icon('play')}<span>OPEN THE GAME AGAIN</span></button></div>
+    </div>`;
+  }
+
+  // LOAD GAME: the autosave on this device and the 3 save slots.
+  loadGame() {
+    const s = this.state;
     const sv = this.saved;
-    if (!sv || (api.online() && !api.signedIn() && !this.state.guest && sv.key !== 'guest' && false)) return '';
-    const ago = Math.round((Date.now() - sv.at) / 60000);
-    const when = ago < 1 ? 'just now' : ago < 60 ? `${ago} min ago` : ago < 1440 ? `${Math.round(ago / 60)} h ago` : `${Math.round(ago / 1440)} days ago`;
-    return `<div class="resume-card">
-      <div><b>Continue your last battle?</b><small>${esc(sv.summary?.you || '')} vs ${esc(sv.summary?.foe || '')} · ${sv.summary?.minutes ?? 0} min in · ${esc(sv.level || 'normal')} · saved ${when}</small></div>
-      <div class="row tight"><button class="btn ghost" data-go="not-now">Not now</button><button class="btn primary" data-go="continue">${icon('play')} Continue</button></div>
+    const online = api.online();
+    const where = online ? 'Saved online: load them on any device where you sign in.' : 'Saved in this browser.';
+    let list;
+    if (!s.slots) list = '<p class="empty">Loading your saved battles…</p>';
+    else {
+      list = s.slots.map((o) => {
+        if (o.empty) return `<li class="slot empty"><span class="num">${o.slot}</span><div><b>SLOT ${o.slot}</b><small>Empty. Save a Solo battle here from the battle menu.</small></div></li>`;
+        const m = o.summary || {};
+        const flags = [m.nationId, m.opponentId].map((id) => NATION_BY_ID[id]).filter(Boolean).map((n) => `<img class="flag sm" alt="" src="${drawFlag(n, 72).url}">`).join('');
+        return `<li class="slot"><span class="num">${o.slot}</span>${flags ? `<span class="flags2">${flags}</span>` : ''}
+          <div><b>SLOT ${o.slot}: ${esc(m.you || '')} vs ${esc(m.foe || '')}</b><small>${m.minutes ?? 0} min in · ${esc(m.level || 'normal')} · ${m.power === 'equal' ? 'Equal Mode' : 'Real Mode'} · saved ${savedAgo(o.savedAt)}</small></div>
+          <button class="btn primary" data-go="load-slot" data-v="${o.slot}">${icon('play')} LOAD</button>
+          <button class="btn ${s.confirmDel === o.slot ? 'danger' : 'ghost'}" data-go="del-slot" data-v="${o.slot}" aria-label="Delete slot ${o.slot}">${s.confirmDel === o.slot ? 'Delete?' : icon('close')}</button></li>`;
+      }).join('');
+      list = `<ul class="slots">${list}</ul>`;
+    }
+    const auto = sv && (!online || api.signedIn()) ? `<li class="slot auto"><span class="num">${icon('save')}</span>
+        <div><b>AUTOSAVE: ${esc(sv.summary?.you || '')} vs ${esc(sv.summary?.foe || '')}</b><small>This device · ${sv.summary?.minutes ?? 0} min in · saved ${savedAgo(sv.at)}</small></div>
+        <button class="btn primary" data-go="continue">${icon('play')} LOAD</button></li>` : '';
+    return `<div class="auth wide">
+      ${this.backBar('LOAD GAME')}
+      <h2>LOAD GAME</h2>
+      ${this.noticeHtml()}
+      ${auto ? `<ul class="slots">${auto}</ul>` : ''}
+      ${list}
+      ${s.slotsErr ? `<p class="msg">${esc(s.slotsErr)}</p>` : ''}
+      <p class="note">${where} Save from the battle menu (☰ > Save game). Up to 3 saved battles.</p>
+      <p class="screen-msg msg" role="status"></p>
+    </div>`;
+  }
+
+  // Interface language.
+  langPicker() {
+    const cur = currentLang();
+    return `<div class="langs">${LANGS.map((l) => `<button class="btn ${cur === l.id ? 'primary' : ''}" data-go="lang" data-v="${l.id}" lang="${l.id}">${esc(l.native)}${l.id !== 'en' ? `<small>${esc(l.name)}</small>` : ''}</button>`).join('')}</div>`;
+  }
+
+  language() {
+    return `<div class="auth">
+      ${this.backBar('Language')}
+      <h2>${icon('globe')} Language</h2>
+      ${this.langPicker()}
+      <p class="note">${api.signedIn() ? 'Your choice is saved to your account and follows you to every device.' : 'Signed-in players keep their language on every device.'}</p>
+      <p class="screen-msg msg" role="status"></p>
     </div>`;
   }
 
@@ -468,6 +616,8 @@ export class Menus {
         <p class="msg" role="alert"></p>
         <button class="btn primary" type="submit">Save nickname</button>
       </form>
+      <h3 class="sub">${icon('globe')} Language</h3>
+      ${this.langPicker()}
       <div class="row"><button class="btn ghost" data-go="logout">Sign out</button></div>
       <p class="screen-msg msg" role="status"></p>
     </div>`;
@@ -750,4 +900,11 @@ export class Menus {
     ${s.tutorial ? '<p class="center note">Tutorial: the computer holds back while you learn.</p>' : ''}
     <p class="center note">Generating the theatre of war…</p>`;
   }
+}
+
+// Safari on iPhone has no full screen for web pages; a game added to the Home
+// Screen opens without the browser bars.
+function iphoneBrowser() {
+  const standalone = navigator.standalone || matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
+  return /iPhone|iPod/.test(navigator.userAgent) && !standalone;
 }

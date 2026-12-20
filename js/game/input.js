@@ -6,8 +6,8 @@
 
 import * as THREE from 'three';
 import { getBuildingModel } from './models.js';
-import { BUILDINGS } from '../data/buildings.js';
-import { MOVE_ORDERS } from './match.js';
+import { BUILDINGS, MINES } from '../data/buildings.js';
+import { MOVE_ORDERS, smoothCourse, resample } from './match.js';
 
 const ghostOk = new THREE.MeshBasicMaterial({ color: '#69db7c', transparent: true, opacity: 0.45, depthWrite: false });
 const ghostBad = new THREE.MeshBasicMaterial({ color: '#ff6b6b', transparent: true, opacity: 0.45, depthWrite: false });
@@ -20,6 +20,9 @@ function ringGeo(r, w = 1.4) {
 }
 const pinMats = {};
 function pinMat(c) { return (pinMats[c] ||= new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide })); }
+const courseMat = new THREE.LineBasicMaterial({ color: '#ff6b5a', transparent: true, opacity: 0.9, depthWrite: false });
+const courseDot = new THREE.SphereGeometry(1, 8, 6);
+const courseDotMat = new THREE.MeshBasicMaterial({ color: '#ff3b30', transparent: true, opacity: 0.75, depthWrite: false });
 const pinHead = new THREE.ConeGeometry(1.3, 3.2, 10).rotateX(Math.PI);
 const pinBall = new THREE.SphereGeometry(1.1, 12, 8);
 
@@ -120,6 +123,13 @@ export class Controller extends EventTarget {
     return null;
   }
 
+  pickRubble(ndc) {
+    if (!this.m.rubble.length) return null;
+    this.ray.setFromCamera(ndc, this.camera);
+    const hits = this.ray.intersectObjects(this.m.rubble.filter((r) => r.obj.visible).map((r) => r.proxy), false);
+    return hits.length ? this.m.rubbleById(hits[0].object.userData.rubbleId) : null;
+  }
+
   pickGround(ndc) {
     this.ray.setFromCamera(ndc, this.camera);
     const hits = this.ray.intersectObjects([this.m.world.terrainMesh, this.m.world.waterMesh], false);
@@ -140,12 +150,25 @@ export class Controller extends EventTarget {
     const ent = this.pickEntity(ndc);
     const own = this.ownSelected();
     const L = this.m.local.index;
+    if (!ent) {
+      const rb = this.pickRubble(ndc);
+      if (rb && rb.owner === L) {
+        const builders = own.filter((u) => u.def.builder);
+        if (builders.length) {
+          builders.forEach((b, i) => this.m.orderSalvage(b.id, rb.id, shift || i > 0));
+          this.emit('toast', { text: 'Clearing the rubble: 70% of the cost comes back', kind: 'info' });
+          this.ping(rb.x, rb.z, 'move');
+          this.emit('order', { type: 'repair', point: rb });
+        } else this.emit('toast', { text: 'Rubble: select a builder and tap it to recover 70% of the cost', kind: 'info' });
+        return;
+      }
+    }
     if (ent) {
       if (ent.owner === L) {
         const units = own.filter((u) => u.kind === 'unit');
-        const builders = own.filter((u) => u.def.builder);
-        if (!right && builders.length && builders.length === own.length && ent.kind === 'building' && (!ent.constructed || ent.hp < ent.maxHp)) {
-          for (const b of builders) this.m.orderRepair(b.id, ent.id, shift);
+        const builders = own.filter((u) => u.def.builder || u.def.seaBuilder);
+        if (!right && builders.length && builders.length === own.length && ent.kind === 'building' && (!ent.constructed || ent.hp < ent.maxHp) && builders.some((b) => this.m._worksOn(b, ent))) {
+          for (const b of builders) if (this.m._worksOn(b, ent)) this.m.orderRepair(b.id, ent.id, shift);
           this.emit('toast', { text: ent.constructed ? 'Repairing' : 'Resuming construction', kind: 'info' });
           this.emit('order', { type: 'repair', point: ent });
           return;
@@ -329,41 +352,105 @@ export class Controller extends EventTarget {
       this.emit('selection');
       return;
     }
+    if (ab.course) {
+      // sea mines: tap points to draw the course, then Lay mines
+      const line = new THREE.Line(new THREE.BufferGeometry(), courseMat);
+      line.frustumCulled = false;
+      const dots = new THREE.InstancedMesh(courseDot, courseDotMat, MINES.max);
+      dots.count = 0;
+      dots.frustumCulled = false;
+      this.m.root.add(line, dots);
+      this.mode = { type: 'course', entityId, abilityId, ab, pts: [], line, dots, pins: [] };
+      this.emit('mode');
+      return;
+    }
     const ring = new THREE.Mesh(ringGeo(ab.range, Math.max(1.5, ab.range / 120)), new THREE.MeshBasicMaterial({ color: ab.nuke ? '#ffd43b' : '#ff8787', transparent: true, opacity: 0.7, depthWrite: false, side: THREE.DoubleSide }));
     ring.position.set(e.x, 1, e.z);
     const r = ab.splash ? ab.splash + (ab.spread || 0) : 8;
     const cross = new THREE.Mesh(ringGeo(r, Math.max(1, r * 0.1)), new THREE.MeshBasicMaterial({ color: '#ffe066', transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }));
     cross.visible = false;
     this.m.root.add(ring, cross);
-    this.mode = { type: 'ability', entityId, abilityId, ring, cross, ab, pts: [], pins: [] };
+    // salvo weapons: choose how many to fire (up to the maximum), then the targets
+    this.mode = { type: 'ability', entityId, abilityId, ring, cross, ab, pts: [], pins: [], count: ab.salvo || 1 };
     this.emit('mode');
   }
 
-  // Salvo targeting: each tap adds a target, then Fire (or the last slot) launches.
+  // Salvo targeting: each tap adds a target; Fire launches the chosen number
+  // of missiles, shared out over the targets (all at one target if only one).
   _addSalvoPoint(md, g) {
     md.pts.push({ x: g.x, z: g.z });
     const pin = new THREE.Mesh(ringGeo(md.ab.splash || 8, Math.max(1, (md.ab.splash || 8) * 0.18)), new THREE.MeshBasicMaterial({ color: '#ffd43b', transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }));
     pin.position.set(g.x, Math.max(0, this.m.world.height(g.x, g.z)) + 1.2 + md.pts.length * 0.15, g.z);
     this.m.root.add(pin);
     md.pins.push(pin);
-    if (md.pts.length >= md.ab.salvo) this.fireSalvo();
+    if (md.pts.length >= md.count) this.fireSalvo();
     else this.emit('mode');
   }
 
-  // Fill the remaining salvo slots with the last target and fire.
-  fireSalvo(fill = false) {
+  // More or fewer missiles in this salvo.
+  setSalvoCount(delta) {
+    const md = this.mode;
+    if (md?.type !== 'ability' || !md.ab.salvo) return;
+    md.count = Math.max(1, Math.min(md.ab.salvo, md.count + delta));
+    if (md.pts.length >= md.count) this.fireSalvo();
+    else this.emit('mode');
+  }
+
+  fireSalvo() {
     const md = this.mode;
     if (md?.type !== 'ability' || !md.pts.length) return;
-    if (fill) while (md.pts.length < md.ab.salvo) md.pts.push({ ...md.pts[md.pts.length - 1] });
+    const list = Array.from({ length: md.count }, (_, i) => md.pts[i % md.pts.length]);
+    this._useAbilityAt(md, list);
+  }
+
+  // ---- sea mine course
+  _addCoursePoint(md, g) {
+    if (md.pts.length >= 16) return;
+    md.pts.push({ x: g.x, z: g.z });
+    this._drawCourse(md);
+    this.emit('mode');
+  }
+
+  undoCourse() {
+    const md = this.mode;
+    if (md?.type !== 'course' || !md.pts.length) return;
+    md.pts.pop();
+    this._drawCourse(md);
+    this.emit('mode');
+  }
+
+  // The smoothed course and where each mine will go.
+  _drawCourse(md) {
+    const curve = smoothCourse(md.pts);
+    const pos = [];
+    for (const q of curve) pos.push(q.x, 1.2, q.z);
+    md.line.geometry.dispose();
+    md.line.geometry = new THREE.BufferGeometry();
+    md.line.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    const mines = md.pts.length > 1 ? resample(curve, MINES.spacing).filter((q) => this.m.world.isSea(q.x, q.z)) : [];
+    md.mines = mines.length;
+    const M = new THREE.Matrix4();
+    const n = Math.min(mines.length, MINES.max);
+    for (let i = 0; i < n; i++) md.dots.setMatrixAt(i, M.makeTranslation(mines[i].x, 0.8, mines[i].z));
+    md.dots.count = n;
+    md.dots.instanceMatrix.needsUpdate = true;
+  }
+
+  finishCourse() {
+    const md = this.mode;
+    if (md?.type !== 'course') return;
+    if (md.pts.length < 2) { this.emit('toast', { text: 'Tap at least two points on the sea', kind: 'warn' }); return; }
     this._useAbilityAt(md, md.pts);
   }
 
   _hover(g) {
     const md = this.mode;
     if (md.type === 'place') {
-      const ok = this.m.canPlace(this.m.local.index, md.defId, g.x, g.z).ok;
+      const c = this.m.canPlace(this.m.local.index, md.defId, g.x, g.z);
+      const ok = c.ok;
       md.ghost.visible = true;
-      md.ghost.position.set(g.x, this.m.world.height(g.x, g.z), g.z);
+      const at = c.x != null ? c : g;
+      md.ghost.position.set(at.x, BUILDINGS[md.defId].sea ? 0 : this.m.world.height(at.x, at.z), at.z);
       md.ghost.traverse((o) => { if (o.isMesh && o.parent !== md.ghost.children[md.ghost.children.length - 1]) o.material = ok ? ghostOk : ghostBad; });
     } else if (md.type === 'ability') {
       md.cross.visible = true;
@@ -389,6 +476,7 @@ export class Controller extends EventTarget {
       this.emit('order', { type: 'full', point: g });
       return;
     }
+    if (md.type === 'course') { this._addCoursePoint(md, g); return; }
     if (md.type === 'order') {
       const target = ent && ent.owner !== this.m.local.index && md.order === 'attack' ? ent : null;
       this.cancelMode();
@@ -425,7 +513,7 @@ export class Controller extends EventTarget {
       if (Array.isArray(target)) this.cancelMode();
       return;
     }
-    for (const g of Array.isArray(target) ? target : [target]) this.ping(g.x, g.z, md.ab.land ? 'unload' : 'attack');
+    if (!md.ab.course) for (const g of Array.isArray(target) ? target : [target]) this.ping(g.x, g.z, md.ab.land ? 'unload' : 'attack');
     this.cancelMode();
     if (r?.projectile) this.emit('launched', r.projectile);
     else if (r?.pending) this.emit('launch-pending', { sourceId: md.entityId });
@@ -438,6 +526,7 @@ export class Controller extends EventTarget {
     if (!md) return;
     if (md.ghost) this.m.root.remove(md.ghost);
     if (md.ring) this.m.root.remove(md.ring, md.cross);
+    if (md.line) { this.m.root.remove(md.line, md.dots); md.line.geometry.dispose(); md.dots.dispose(); }
     for (const pin of md.pins || []) this.m.root.remove(pin);
     this.mode = null;
     this.emit('mode');

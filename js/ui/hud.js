@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { icon, esc, fmt } from './icons.js';
 import { STOCKS, INDICES, MARKET, TRADE_LOT, formatCost } from '../data/resources.js';
 import { UNITS } from '../data/units.js';
-import { BUILDINGS, BUILDABLE, RESEARCH, researchCost, researchTime, MAX_BUILDINGS, MAX_POPULATION } from '../data/buildings.js';
+import { BUILDINGS, BUILDABLE, RESEARCH, researchCost, researchTime, MAX_BUILDINGS, MAX_POPULATION, MAX_CAPITOLS, MINES, GAS } from '../data/buildings.js';
 import { WORLD_SIZE, GRID } from '../game/world.js';
 import { hackable } from '../game/match.js';
 
@@ -21,15 +21,18 @@ const SHORT = {
   builder: 'Builder', soldiers: 'Soldiers', tank: 'Tank', aa_gun: 'AA', apc: 'APC', rocket_artillery: 'Rockets', repair_medic: 'Medic',
   missile_launcher: 'Launcher', carrier: 'Carrier', destroyer: 'Destroyer', submarine: 'Sub', ssbn: 'SSBN', supply_ship: 'Supply',
   corvette: 'Corvette', landing_ship: 'Landing', fighter: 'Fighter', helicopter: 'Heli', tanker: 'Tanker', aewc: 'AEW&C',
-  airlifter: 'Airlift', drone: 'Drone', stealth_bomber: 'Bomber',
+  airlifter: 'Airlift', drone: 'Drone', stealth_bomber: 'Bomber', capitol: 'Capitol', gas_rig: 'Gas rig', drone_boat: 'Drone boat',
+  gas_ship: 'Gas ship', minesweeper: 'MSS',
 };
 const AB_ICON = {
   ballistic: 'ballistic', slbm: 'ballistic', bm_salvo: 'salvo', cruise: 'cruise', tomahawk: 'tomahawk', hpm: 'hpm', mirv: 'mirv', torpedo: 'torpedo',
   nuclear: 'nuke', dive: 'dive', slbm_refit: 'research', deploy: 'deploy', airdrop: 'deploy', unload: 'cargo', hack: 'hack', guns: 'guns',
+  mines: 'mines', hbomb: 'hbomb',
 };
 const AB_SHORT = {
   ballistic: 'Ballistic', slbm: 'SLBM', bm_salvo: 'Salvo', cruise: 'Cruise', tomahawk: 'Tomahawk', hpm: 'HPM', mirv: 'MIRV', torpedo: 'Torpedo',
   nuclear: 'Nuke', dive: 'Dive', slbm_refit: 'Refit', deploy: 'Deploy', airdrop: 'Airdrop', unload: 'Unload', hack: 'Hack', guns: 'Guns',
+  mines: 'Mines', hbomb: 'H-bomb',
 };
 const fmtTime = (s) => (s >= 90 ? `${Math.floor(s / 60)}:${String(Math.ceil(s % 60) % 60).padStart(2, '0')}` : `${Math.ceil(s)}s`);
 const kfmt = (v) => (v >= 10000 ? `${Math.round(v / 1000)}k` : v >= 1000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${Math.round(v)}`);
@@ -38,8 +41,8 @@ const shortCost = (c = {}) => `${c.treasury ? `$${kfmt(c.treasury)}` : ''}${c.en
 const tmpV = new THREE.Vector3();
 
 export class HUD {
-  constructor({ root, overlay, match, ctrl, rig, planner, camera, onQuit, onRematch, onSave = null, onExitYes = null, sound = null, tutorial = null }) {
-    Object.assign(this, { root, overlay, m: match, ctrl, rig, planner, camera, onQuit, onRematch, onSave, onExitYes, sound, tutorial });
+  constructor({ root, overlay, match, ctrl, rig, planner, camera, onQuit, onRematch, onSave = null, saves = null, onExitYes = null, sound = null, tutorial = null }) {
+    Object.assign(this, { root, overlay, m: match, ctrl, rig, planner, camera, onQuit, onRematch, onSave, saves, onExitYes, sound, tutorial });
     this.panel = null;
     this.tags = new Map();
     this.t = 0;
@@ -66,6 +69,9 @@ export class HUD {
         <div class="res" id="res">
           ${STOCKS.map((s) => `<div class="pill" data-k="${s.id}" title="${esc(s.name)}">${icon(s.id)}<b>0</b><small></small></div>`).join('')}
           <div class="pill" data-k="power" title="Electricity supply / demand">${icon('power')}<b>0</b><small>MW</small></div>
+          <div class="pill" data-k="units" title="Units / unit limit. The capitol houses 150, each house 25 and each residential complex 100 (up to ${MAX_POPULATION})">${icon('units')}<b>0</b><small>units</small></div>
+          <div class="pill" data-k="bld" title="Buildings / limit of ${MAX_BUILDINGS} per nation">${icon('build')}<b>0</b><small>bldg</small></div>
+          <div class="pill" data-k="gas" title="Gas: loads ready at your rigs and aboard your gas carriers. Each load sells for $${GAS.payout.toLocaleString('en-US')} at the shipyard" hidden>${icon('gas')}<b>0</b><small>rigs</small></div>
         </div>
         <div class="clock" id="clock">0:00</div>
         <button class="ibtn" data-act="pause" aria-label="Menu">${icon('menu')}</button>
@@ -160,6 +166,7 @@ export class HUD {
     this.m.addEventListener('notify', (e) => this.toast(e.detail));
     this.m.addEventListener('end', (e) => this.endModal(e.detail));
     this.m.addEventListener('defeated', (e) => this.defeatModal(e.detail));
+    this.m.addEventListener('last-capitol', () => this.lastCapitolModal());
     this.m.addEventListener('net-lost', (e) => this.lostModal(e.detail?.reason));
     this.ctrl.addEventListener('selection', () => this.renderSel(true));
     this.ctrl.addEventListener('mode', () => this.renderMode());
@@ -238,7 +245,13 @@ export class HUD {
       case 'stop': m.stop(ctrl.ownUnits().map((e) => e.id)); this.toast({ text: 'Orders cancelled', kind: 'info' }); break;
       case 'order': ctrl.beginOrder(d.kind); break;
       case 'alltype': { const n = ctrl.selectAllOfType(d.def); this.toast({ text: `${n} × ${(UNITS[d.def] || BUILDINGS[d.def]).name} selected`, kind: 'info' }); break; }
-      case 'place': if (one?.def.builder) ctrl.beginPlacement(d.def, one.id); break;
+      case 'place': if (one?.def.builder || one?.def.seaBuilder) ctrl.beginPlacement(d.def, one.id); break;
+      case 'demolish': { const b = m.get(+d.id); if (b) this.confirmDemolish(b); break; }
+      case 'demolish-yes': { this.closeModal(); if (!m.multiplayer) m.paused = false; const r = m.demolish(+d.id); toastIf(r); if (r?.ok !== false) ctrl.clearSelection(); break; }
+      case 'salvo': ctrl.setSalvoCount(+d.v); break;
+      case 'course-undo': ctrl.undoCourse(); break;
+      case 'course-lay': ctrl.finishCourse(); break;
+      case 'fighton': this.closeModal(); if (!m.multiplayer) m.paused = false; m.fightOn(m.local.index); break;
       case 'buildtab': this.buildTab = d.tab; this.renderSel(true); break;
       case 'queue': toastIf(m.queueUnit(+d.id, d.def)); this.renderSel(true); break;
       case 'research': toastIf(m.queueResearch(+d.id, d.r)); this.renderSel(true); break;
@@ -246,8 +259,7 @@ export class HUD {
       case 'cancelsite': { const r = m.cancelBuilding(+d.id); toastIf(r); if (r?.ok) ctrl.clearSelection(); break; }
       case 'ability': ctrl.beginAbility(+d.id, d.ab); break;
       case 'pickw': if (d.w === 'cancel') { ctrl.pendingAttack = null; this.renderPicker(null); } else ctrl.finishAttack(d.w === 'auto' ? null : d.w); break;
-      case 'firesalvo': ctrl.fireSalvo(false); break;
-      case 'fillsalvo': ctrl.fireSalvo(true); break;
+      case 'firesalvo': ctrl.fireSalvo(); break;
       case 'fullattack': if (!m.local.alive) break; ctrl.beginFullAttack(); break;
       case 'recall': {
         const air = ctrl.ownUnits().filter((u) => u.domain === 'air');
@@ -264,7 +276,9 @@ export class HUD {
         this.renderHack();
         break;
       }
-      case 'save': { const ok = this.onSave?.(); this.toast({ text: ok ? 'Game saved on this device' : 'Could not save the game', kind: ok ? 'good' : 'warn' }); this.pauseModal(); break; }
+      case 'save': this.saveModal(); break;
+      case 'save-slot': this.saveToSlot(+d.v, d.full === '1'); break;
+      case 'exit-menu': this.closeModal(); this.onQuit?.(); break;
       case 'seltype': ctrl.select(ctrl.ownSelected().filter((e) => e.defId === d.def).map((e) => e.id)); break;
       case 'cancelmode': ctrl.cancelMode(); break;
       case 'exitcam': this.rig.stopFollow(); break;
@@ -356,6 +370,24 @@ export class HUD {
       const lvl = p.low?.[k];
       pill.classList.toggle('low', lvl === 'low');
       pill.classList.toggle('crit', lvl === 'crit');
+      if (k === 'units') {
+        const n = this.m.unitCount(p.index), cap = this.m.unitCap(p.index);
+        b.textContent = `${n}/${cap}`;
+        pill.classList.toggle('bad', n >= cap);
+        continue;
+      }
+      if (k === 'bld') {
+        const n = this.m.buildingCount(p.index);
+        b.textContent = `${n}/${MAX_BUILDINGS}`;
+        pill.classList.toggle('bad', n >= MAX_BUILDINGS);
+        continue;
+      }
+      if (k === 'gas') {
+        pill.hidden = !(p.gasFound?.size || p.rigs);
+        b.textContent = Math.floor(p.gas || 0);
+        s.textContent = `${p.rigs || 0} rig${p.rigs === 1 ? '' : 's'}`;
+        continue;
+      }
       if (k === 'power') {
         b.textContent = `${p.power.supply}/${p.power.demand}`;
         pill.classList.toggle('bad', p.power.ratio < 1 && !lvl);
@@ -374,7 +406,7 @@ export class HUD {
       pill.classList.toggle('bad', p.shortages.has(k) && !lvl);
     }
     const stab = Math.round(p.stability);
-    this.el.stab.textContent = `Stability ${stab}% · Pop ${Math.round(p.population)}/${Math.max(15, Math.round(p.housing || 0))}${this.m.isHacked(p.index) ? ' · HACKED' : ''}`;
+    this.el.stab.textContent = `Stability ${stab}% · Pop ${Math.round(p.population)}/${Math.max(15, Math.round(p.housing || 0))}${p.headless ? ' · NO CAPITOL' : ''}${this.m.isHacked(p.index) ? ' · HACKED' : ''}`;
     this.el.stab.className = stab < 35 ? 'bad' : stab < 55 ? 'warn' : '';
     const t = Math.floor(this.m.time);
     this.el.clock.textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
@@ -459,6 +491,11 @@ export class HUD {
       sig += `|${one.abilities.map((a) => `${a.id}${a.cd > 0}${a.locked}`).join('.')}|${one.dived}|${one.cargo?.length}|${one.flares}`;
       if (one.def.airCap) sig += `|air${this.m.airOnBoard(one)}`;
       if (one.def.builder) sig += `|b${this.m.buildingCount(p.index)}`;
+      if (one.def.produces || one.def.launches) sig += `|u${this.m.unitCount(p.index)}/${this.m.unitCap(p.index)}`;
+      if (one.defId === 'gas_rig') sig += `|g${Math.floor(one.gas || 0)}`;
+      if (one.defId === 'gas_ship') sig += `|l${one.load || 0}`;
+      if (one.def.seaBuilder) sig += `|f${p.gasFound?.size || 0}`;
+      if (one.defId === 'corvette') sig += `|m${this.m.mines.filter((mn) => mn.layer === one.id).length}`;
       if (one.owner === p.index) {
         const items = one.def.builder ? BUILDABLE.map((id) => BUILDINGS[id].cost) : (one.def.produces || one.def.launches || []).map((id) => this.m.unitCost(p.index, id));
         sig += `|${items.map((c) => (affordable(c) ? 1 : 0)).join('')}|${one.abilities.map((a) => (affordable(a.cost) ? 1 : 0)).join('')}`;
@@ -562,6 +599,10 @@ export class HUD {
     if (d.power > 0) stats.push(`Supplies ${d.power} MW`);
     if (d.power < 0) stats.push(`Uses ${-d.power} MW`);
     if (d.upkeep) stats.push(`Upkeep ${formatCost(d.upkeep)}/s`);
+    if (e.defId === 'capitol') stats.push(`Capitols ${this.m.capitols(p.index).length}/${MAX_CAPITOLS}`);
+    if (e.defId === 'gas_rig' && e.constructed) stats.push(`Gas ready ${Math.floor(e.gas || 0)}/${GAS.rigCap} loads`);
+    if (e.defId === 'gas_ship') stats.push(e.load ? 'Carrying 1 load of gas' : 'Empty: sails to a rig with gas');
+    if (d.abilities?.some((a) => a.course)) stats.push(`Mines laid ${this.m.mines.filter((mn) => mn.layer === e.id).length}`);
     h += `<p class="stats">${stats.map(esc).join(' · ')}</p>`;
     const acts = [];
     if (e.kind === 'unit') {
@@ -571,6 +612,7 @@ export class HUD {
     }
     for (const ab of e.abilities) if (!ab.locked && (e.kind === 'unit' || e.constructed)) acts.push(this.abilityBtn(e, ab));
     if (e.kind === 'building' && !e.constructed) acts.push(`<button class="act" data-act="cancelsite" data-id="${e.id}">${icon('close')}<span><b>Cancel construction</b><small>Refund ${e.progress < 0.02 ? 100 : Math.round((1 - 0.5 * e.progress) * 100)}%</small></span></button>`);
+    if (e.kind === 'building' && e.constructed && e.defId !== 'capitol') acts.push(`<button class="act sq danger" data-act="demolish" data-id="${e.id}" title="Demolish: the rubble stays, and a builder can clear it to recover 70% of the cost">${icon('demolish')}<span><b>Demolish</b></span></button>`);
     if (acts.length) h += `<div class="acts">${acts.join('')}</div>`;
     if (e.cargo?.length) h += `<p class="stats">On board: ${esc(summarizeIds(this.m, e.cargo))}. Use Land troops and tap a shore.</p>`;
     else if (e.cargo) h += '<p class="hint">Select ground units and tap this ship to load them.</p>';
@@ -594,9 +636,17 @@ export class HUD {
       }).join('');
       h += '</div>';
     }
+    if (d.seaBuilder) {
+      const b = BUILDINGS.gas_rig;
+      const ok = this.m.canAfford(p, b.cost) && this.m.buildingCount(p.index) < MAX_BUILDINGS;
+      const tip = `${b.name}: ${b.role} · ${formatCost(b.cost)} · ${b.build}s`;
+      h += `<div class="grid-title">Build at sea <small>${p.gasFound?.size ? 'Tap a gas field you found' : 'Find gas first: bubbles at sea'}</small></div><div class="tiles">`;
+      h += `<button class="tile ${ok && p.gasFound?.size ? '' : 'poor'}" data-act="place" data-def="gas_rig" title="${esc(tip)}" aria-label="${esc(tip)}">${icon('gas_rig')}<b>Gas rig</b><small class="price">${shortCost(b.cost)}</small></button></div>`;
+    }
     const produces = e.kind === 'building' ? d.produces : d.launches;
     if (produces && (e.kind === 'unit' || e.constructed)) {
-      h += `<div class="grid-title">Produce <small>${e.kind === 'building' ? 'Tap the map: rally point' : 'From the deck'}</small></div><div class="tiles">`;
+      const nu = this.m.unitCount(p.index), cap = this.m.unitCap(p.index);
+      h += `<div class="grid-title">Produce <small>${e.kind === 'building' ? 'Tap the map: rally point' : 'From the deck'} · <span class="${nu >= cap ? 'bad' : ''}">Units ${nu}/${cap}</span></small></div><div class="tiles">`;
       h += produces.map((id) => {
         const u = UNITS[id];
         const cost = this.m.unitCost(p.index, id);
@@ -741,15 +791,24 @@ export class HUD {
     if (!md) { bar.hidden = true; this.renderSel(true); return; }
     bar.hidden = false;
     const salvo = md.type === 'ability' && md.ab.salvo > 1 && !this.planner.active;
-    const text = md.type === 'place' ? `Place ${esc(BUILDINGS[md.defId].name)}`
+    const minesCost = (md.mines || 0) * (MINES.cost.treasury || 0);
+    const text = md.type === 'place' ? `Place ${esc(BUILDINGS[md.defId].name)}${BUILDINGS[md.defId].sea ? ' on a gas field you found' : ''}`
       : md.type === 'order' ? { move: 'Tap destination', attack: 'Tap target or area', patrol: 'Tap patrol point' }[md.order]
         : md.type === 'full' ? 'Full attack: tap the target'
-          : salvo ? `${esc(AB_SHORT[md.ab.id] || md.ab.name)}: tap up to ${md.ab.salvo} targets <b>${md.pts.length}/${md.ab.salvo}</b>`
-            : `${esc(md.ab.name)}: tap target`;
+          : md.type === 'course' ? (md.pts.length < 2 ? 'Mine course: tap points on the sea' : `Mines <b>${md.mines || 0}</b> · $${kfmt(minesCost)}`)
+            : salvo ? `${esc(AB_SHORT[md.ab.id] || md.ab.name)}: ${md.pts.length ? `${md.pts.length} target${md.pts.length > 1 ? 's' : ''}` : 'tap targets'}`
+              : `${esc(md.ab.name)}: tap target`;
     const ico = md.type === 'place' ? 'build' : md.type === 'order' ? (md.order === 'move' ? 'move' : md.order === 'patrol' ? 'patrol' : 'target') : md.type === 'full' ? 'full' : AB_ICON[md.ab?.id] || 'target';
     bar.className = `modebar ${md.type === 'order' ? md.order : md.type}`;
-    const extra = salvo && md.pts.length
-      ? `<button class="btn primary sm" data-act="firesalvo">Fire ${md.pts.length}</button><button class="btn sm" data-act="fillsalvo" title="Fire all ${md.ab.salvo} at the last target">×${md.ab.salvo} here</button>` : '';
+    // salvo weapons: pick how many to fire (not necessarily all), tap targets, then Fire
+    let extra = '';
+    if (salvo) {
+      extra = `<span class="mstep"><button class="btn sm" data-act="salvo" data-v="-1" aria-label="Fewer" ${md.count <= 1 ? 'disabled' : ''}>−</button><b title="Missiles to fire">${md.count}</b><button class="btn sm" data-act="salvo" data-v="1" aria-label="More" ${md.count >= md.ab.salvo ? 'disabled' : ''}>+</button></span>`
+        + `<button class="btn primary sm" data-act="firesalvo" ${md.pts.length ? '' : 'disabled'}>Fire ${md.count}</button>`;
+    }
+    if (md.type === 'course') {
+      extra = `<button class="btn sm" data-act="course-undo" ${md.pts.length ? '' : 'disabled'}>Undo</button><button class="btn primary sm" data-act="course-lay" ${md.pts.length > 1 ? '' : 'disabled'}>Lay mines</button>`;
+    }
     bar.innerHTML = `<span class="mi">${icon(ico)}</span><span class="mt">${text}</span>${extra}<button class="mx" data-act="cancelmode" aria-label="Cancel">${icon('close')}</button>`;
     this.renderSel(true);
   }
@@ -902,23 +961,118 @@ export class HUD {
       <div class="col">
         <button class="btn primary" data-act="resume">${icon('play')} ${mp ? 'Back to battle' : 'Resume'}</button>
         ${s ? `<div class="row tight"><button class="btn" data-act="sound">${icon(s.muted ? 'mute' : 'sound')} Sound ${s.muted ? 'off' : 'on'}</button><button class="btn" data-act="music">${icon(s.musicOn ? 'sound' : 'mute')} Music ${s.musicOn ? 'on' : 'off'}</button></div>` : ''}
-        ${!mp && this.onSave && !this.m.over && this.m.local.alive ? `<button class="btn" data-act="save">${icon('save')} Save game</button>` : ''}
+        ${!mp && this.saves && !this.m.over && this.m.local.alive ? `<button class="btn" data-act="save">${icon('save')} Save game</button>` : ''}
         <button class="btn" data-act="manual">${icon('book')} Field manual</button>
         ${this.m.local.alive ? `<button class="btn" data-act="surrender">${icon('flag')} Surrender</button>` : ''}
         <button class="btn ghost" data-act="quit">${mp && this.m.role === 'host' ? 'Leave (ends the match for everyone)' : mp ? 'Leave match' : 'Quit to menu'}</button>
       </div>`);
   }
 
-  // The phone's back button during a battle.
+  // The phone's back button (or the browser's): one step back, like an app.
+  back() {
+    const modal = this.el.modal;
+    if (!modal.hidden) {
+      const card = modal.querySelector('.card');
+      // a choice that must be made, or the end of the battle: stay
+      if (card?.querySelector('[data-act="fighton"]')) return;
+      if (card?.querySelector('[data-act="rematch"], [data-act="quit"].primary') && this.m.over) { this.exitModal(); return; }
+      this.closeModal();
+      if (!this.m.multiplayer && !this.m.over) this.m.paused = false;
+      return;
+    }
+    if (this.tipEl) { this.hideTip(); return; }
+    if (!this.el.picker.hidden) { this.ctrl.pendingAttack = null; this.renderPicker(null); return; }
+    if (this.ctrl.mode) { this.ctrl.cancelMode(); return; }
+    if (this.rig.follow) { this.rig.stopFollow(); return; }
+    if (this.panel) { this.togglePanel(null); return; }
+    if (this.ctrl.selection.size) { this.ctrl.clearSelection(); return; }
+    this.exitModal();
+  }
+
+  // Leaving the battle: back to the main menu, or out of the game.
   exitModal() {
     const mp = this.m.multiplayer;
     if (!mp) this.m.paused = true;
-    this.openModal(`<h2>Exit the game?</h2>
-      <p>${mp ? (this.m.role === 'host' ? 'You are hosting: leaving ends the battle for everyone.' : 'You will leave this Rivals battle.') : 'Your battle is saved. After you sign in next time you can continue from here.'}</p>
-      <div class="row">
-        <button class="btn ghost" data-act="exit-no">No</button>
-        <button class="btn primary" data-act="exit-yes">Yes</button>
+    const solo = !mp && this.onSave;
+    this.openModal(`<h2>Exit the battle?</h2>
+      <p>${mp ? (this.m.role === 'host' ? 'You are hosting: leaving ends the battle for everyone.' : 'You will leave this Rivals battle.') : solo ? 'Your battle is saved: CONTINUE on the start menu picks it up again.' : 'The tutorial ends here.'}</p>
+      <div class="col">
+        <button class="btn primary" data-act="exit-no">${icon('play')} Keep playing</button>
+        <button class="btn" data-act="exit-menu">${icon('home')} Main menu</button>
+        <button class="btn ghost" data-act="exit-yes">${icon('exit')} Exit the game</button>
       </div>`);
+  }
+
+  // Save to one of the 3 slots (online for signed-in players: load it on any device).
+  async saveModal() {
+    if (!this.saves) return;
+    if (!this.m.multiplayer) this.m.paused = true;
+    this.openModal(`<h2>${icon('save')} Save game</h2><p class="note">Loading your save slots…</p>`);
+    let slots;
+    try { slots = await this.saves.list(); } catch (err) {
+      this.openModal(`<h2>${icon('save')} Save game</h2><p class="msg">${esc(err.message || 'Could not reach your saved games.')}</p>
+        <div class="row"><button class="btn" data-act="pause">Back</button><button class="btn primary" data-act="save">Try again</button></div>`);
+      return;
+    }
+    if (this.el.modal.hidden) return;
+    this.openModal(`<h2>${icon('save')} Save game</h2>
+      <p class="note">Pick a slot. Signed-in players can load it on any device from LOAD GAME.</p>
+      <ul class="slots">${slots.map((o) => {
+        const m = o.summary || {};
+        return `<li class="slot ${o.empty ? 'empty' : ''}"><span class="num">${o.slot}</span>
+          <div><b>SLOT ${o.slot}${o.empty ? '' : `: ${esc(m.you || '')} vs ${esc(m.foe || '')}`}</b><small>${o.empty ? 'Empty' : `${m.minutes ?? 0} min in · saved ${agoText(o.savedAt)}`}</small></div>
+          <button class="btn ${o.empty ? 'primary' : ''}" data-act="save-slot" data-v="${o.slot}" data-full="${o.empty ? '0' : '1'}">${icon('save')} ${o.empty ? 'Save' : 'Replace'}</button></li>`;
+      }).join('')}</ul>
+      <p class="msg" id="saveMsg" role="status"></p>
+      <div class="row"><button class="btn ghost" data-act="pause">Back</button></div>`);
+  }
+
+  async saveToSlot(slot, full) {
+    const msg = this.el.modal.querySelector('#saveMsg');
+    if (full && this.confirmSlot !== slot) {
+      this.confirmSlot = slot;
+      if (msg) { msg.className = 'msg'; msg.textContent = `Slot ${slot} has a saved battle. Tap Replace again to overwrite it.`; }
+      return;
+    }
+    this.confirmSlot = null;
+    this.el.modal.querySelectorAll('[data-act="save-slot"]').forEach((b) => { b.disabled = true; });
+    if (msg) { msg.className = 'msg'; msg.textContent = 'Saving…'; }
+    try {
+      await this.saves.save(slot);
+      this.closeModal();
+      if (!this.m.multiplayer) this.m.paused = false;
+      this.toast({ text: `Battle saved to slot ${slot}`, kind: 'good' });
+    } catch (err) {
+      if (!msg?.isConnected) return;
+      msg.textContent = err.message || 'Could not save the battle.';
+      this.el.modal.querySelectorAll('[data-act="save-slot"]').forEach((b) => { b.disabled = false; });
+    }
+  }
+
+  confirmDemolish(b) {
+    if (!this.m.multiplayer) this.m.paused = true;
+    const back = formatCost(Object.fromEntries(Object.entries(b.paid || b.def.cost).map(([k, v]) => [k, Math.round(v * 0.7)])));
+    this.openModal(`<h2>Demolish ${esc(b.def.name)}?</h2>
+      <p>The building comes down and its rubble stays. A builder can clear the rubble to recover 70% of its cost.</p>
+      <p class="refund"><b>${esc(back)}</b></p>
+      <div class="row">
+        <button class="btn ghost" data-act="exit-no">Cancel</button>
+        <button class="btn danger" data-act="demolish-yes" data-id="${b.id}">${icon('demolish')} Demolish</button>
+      </div>`);
+  }
+
+  // The last capitol fell: surrender, or fight on to the last unit.
+  lastCapitolModal() {
+    if (!this.m.local.alive) return;
+    this.sound?.ui('alert');
+    this.openModal(`<div class="end lose">
+      <img class="flag lg" alt="" src="${this.m.local.flag.url}">
+      <h2>Our last capitol has fallen</h2>
+      <p>Surrender now, or fight on to the last unit. A builder can raise a new capitol to restore the government; until then taxes fall sharply.</p>
+      <div class="row">
+        <button class="btn ghost" data-act="surrender-yes">${icon('flag')} Surrender</button>
+        <button class="btn primary" data-act="fighton">${icon('army')} Fight on</button>
+      </div></div>`);
   }
 
   confirmSurrender() {
@@ -957,7 +1111,7 @@ export class HUD {
     this.sound?.ui('defeat');
     this.openModal(`<div class="end lose">
       <img class="flag lg" alt="" src="${this.m.local.flag.url}">
-      <h2>Defeat</h2><p>${reason === 'surrendered' ? 'You surrendered.' : 'Your capitol has fallen.'} The other nations fight on.</p>
+      <h2>Defeat</h2><p>${reason === 'surrendered' ? 'You surrendered.' : 'Your capitols and your last units have fallen.'} The other nations fight on.</p>
       <div class="row">
         <button class="btn ghost" data-act="closemodal">Watch the battle</button>
         <button class="btn primary" data-act="quit">Main menu</button>
@@ -982,11 +1136,15 @@ export class HUD {
         <li><b>Builders build everything.</b> Pick a building and tap your territory. Extra sites join the builder's job list; tap a site's × to cancel it with a refund. Builders also repair damaged buildings on their own.</li>
         <li><b>Everything costs.</b> Units, buildings, every shot and launch drain your stockpiles. Resource pills turn amber when running low and red when critical.</li>
         <li><b>Universities and hospitals</b> research upgrades. Universities can also <b>Hack</b> a rival: answer correctly to cut their power and blind their air defence for a minute.</li>
-        <li><b>Population</b> needs homes: houses (25) and complexes (100), up to 500. Losing homes frustrates your people. Nations are limited to 50 buildings.</li>
+        <li><b>Homes set the unit limit</b>: the capitol houses 150 units, each house 25 and each residential complex 100, up to 500. The top bar shows units and buildings against their limits (50 buildings per nation). Losing homes frustrates your people.</li>
+        <li><b>Demolish</b> any building except a capitol. Its rubble stays until a builder clears it, recovering 70% of the cost. Build up to 3 <b>capitols</b>, well apart, so the government survives if one falls.</li>
+        <li><b>Gas</b>: aircraft and ships find bubbling gas fields at sea. A supply ship builds a rig on a field, and up to 3 gas carriers ship each load to your shipyard for $5,000.</li>
+        <li><b>Sea mines</b>: a corvette lays mines along a course you draw (only you see it) and replaces mines that go off. Minesweepers find and clear enemy mines for $400 each.</li>
+        <li><b>Salvos</b>: before firing, set how many missiles to launch with − and +, tap one or more targets, then press Fire.</li>
         <li><b>Nuclear missiles</b> need enriched uranium (uranium mine, then enrichment plant) and each launcher fires one every 30 minutes.</li>
         <li><b>The 360° button</b> in the corner follows your selected unit. Drag to orbit.</li>
         <li><b>Radar</b> tracks missiles: one radar gives a rough fix, two or more a precise one. SAM and ABM batteries need a track to shoot.</li>
-        <li><b>Plan</b> queues a coordinated operation, then launch it with <b>Command</b>. Destroy the enemy <b>Capitol</b> to win.</li>
+        <li><b>Plan</b> queues a coordinated operation, then launch it with <b>Command</b>. Destroy every enemy <b>capitol</b> and the nation must surrender or fight on to its last unit.</li>
       </ol>
       <div class="row"><button class="btn primary" data-act="manual-ok">Got it</button></div>`);
   }
@@ -1007,6 +1165,11 @@ export class HUD {
     c.classList.toggle('folded', !!folded);
     c.innerHTML = html;
   }
+}
+
+function agoText(at) {
+  const ago = Math.round((Date.now() - at) / 60000);
+  return ago < 1 ? 'just now' : ago < 60 ? `${ago} min ago` : ago < 1440 ? `${Math.round(ago / 60)} h ago` : `${Math.round(ago / 1440)} days ago`;
 }
 
 function summarizeIds(m, ids) {

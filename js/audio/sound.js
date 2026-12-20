@@ -49,7 +49,8 @@ export class Sound {
 
   // Browsers only allow audio after a tap or key press.
   unlock() {
-    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {}); return; }
+    // Safari also leaves the sound 'interrupted' after a call or a switch to another app
+    if (this.ctx) { if (this.ctx.state !== 'running' && this.ctx.state !== 'closed') this.ctx.resume().catch(() => {}); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     let c;

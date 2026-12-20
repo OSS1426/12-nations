@@ -4,18 +4,39 @@
 
 // Nuclear strikes need enriched uranium, and each launcher can fire one every 30 minutes.
 export const NUCLEAR_COOLDOWN = 1800;
-export const NUCLEAR = { id: 'nuclear', name: 'Nuclear strike', range: 900, dmg: 5000, splash: 55, cost: { treasury: 15000, minerals: 1200, oil: 300, enriched: 100 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 25, nuke: true };
+export const NUCLEAR = { id: 'nuclear', name: 'Nuclear strike', range: 900, dmg: 3500, splash: 39, cost: { treasury: 15000, minerals: 1200, oil: 300, enriched: 100 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 25, nuke: true };
 
-// Limits per nation.
+// Hydrogen bomb: dropped by a stealth bomber flying over the target. Twice the
+// price of a nuclear missile and twice its power, with several shockwaves.
+export const HBOMB = { id: 'hbomb', name: 'Hydrogen bomb', range: 900, dmg: 7000, splash: 78, cost: { treasury: 22000, minerals: 2400, oil: 600, enriched: 200 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 40, nuke: true, hbomb: true, desc: 'The bomber flies over the target and drops it: twice the blast of a nuclear missile, with several shockwaves' };
+
+// Limits per nation. Units need homes: each unit takes one place, and the
+// capitol (150), houses (25) and residential complexes (100) provide them.
 export const MAX_BUILDINGS = 50;
 export const MAX_POPULATION = 500;
+export const MAX_CAPITOLS = 3;
+export const CAPITOL_SPACING = 90; // capitols can't stand closer than this to each other
+
+// Sea mines laid by corvettes and cleared by minesweepers.
+// Spacing: half a cargo ship's width, so no ship slips between two mines.
+export const MINES = { cost: { treasury: 200 }, spacing: 7.5, dmg: 520, splash: 9, trigger: 6.5, max: 120, sweepCost: { treasury: 400 }, sweepTime: 2.5, sweepRange: 36 };
+
+// Natural gas: 2 hidden fields at sea per 2 players. Found by aircraft or
+// ships (bubbles on the water), drilled by a rig the supply ship builds, and
+// sold by gas carriers: every load they bring to a shipyard pays $5,000.
+export const GAS = { fieldsPerPlayer: 2, payout: 5000, maxShips: 3, loadTime: 10, rigRate: 1 / 40, rigCap: 2, findRange: 0.85 };
 
 export const BUILDINGS = {
   capitol: {
-    name: 'Capitol', cat: 'Core', radius: 7, hp: 3800, armor: 0.4, vision: 55,
-    role: 'Seat of government. Collects taxes and has an airstrip for refuelling. Lose it and your nation falls.',
-    cost: { treasury: 0 }, build: 1, power: -10, buildable: false, airbase: true, housing: 150,
+    name: 'Capitol', cat: 'Strategic', radius: 7, hp: 3800, armor: 0.4, vision: 55,
+    role: 'Seat of government. Collects taxes and has an airstrip for refuelling. Up to 3, well apart: lose the last one and your nation can surrender or fight on to the last unit.',
+    cost: { treasury: 9000, minerals: 1500, oil: 200 }, build: 60, power: -10, airbase: true, housing: 150, limit: 3,
     produces: ['builder'],
+  },
+  gas_rig: {
+    name: 'Gas rig', cat: 'Economy', radius: 5, hp: 1500, armor: 0.3, vision: 34, sea: true,
+    role: 'Drills a natural gas field at sea. Built by a supply ship on a field you have found. Gas carriers take the gas to a shipyard: $5,000 a load.',
+    cost: { treasury: 2600, minerals: 420, oil: 80 }, build: 30, power: 0, buildable: false,
   },
   power_plant: {
     name: 'Power plant', cat: 'Economy', radius: 6, hp: 1300, armor: 0.3, vision: 30,
@@ -79,7 +100,7 @@ export const BUILDINGS = {
     name: 'Shipyard', cat: 'Military', radius: 7, hp: 1800, armor: 0.3, vision: 36, coastal: true,
     role: 'Builds the navy. Must touch the sea.',
     cost: { treasury: 1600, minerals: 360 }, build: 30, power: -12,
-    produces: ['corvette', 'destroyer', 'submarine', 'landing_ship', 'supply_ship', 'carrier', 'ssbn'],
+    produces: ['corvette', 'destroyer', 'submarine', 'drone_boat', 'minesweeper', 'landing_ship', 'supply_ship', 'gas_ship', 'carrier', 'ssbn'],
   },
   airbase: {
     name: 'Airbase', cat: 'Military', radius: 8, hp: 1800, armor: 0.3, vision: 36,
@@ -111,7 +132,7 @@ export const BUILDINGS = {
     abilities: [
       { id: 'ballistic', name: 'Conventional strike', range: 900, dmg: 800, splash: 20, cost: { treasury: 1800, minerals: 280, oil: 90 }, cooldown: 45, targeted: true },
       { id: 'mirv', name: 'MIRV strike', range: 900, dmg: 520, splash: 15, warheads: 6, spread: 26, cost: { treasury: 3400, minerals: 520, oil: 140 }, cooldown: 75, targeted: true, desc: 'Our heaviest conventional missile: 6 warheads split before impact' },
-      { id: 'hpm', name: 'HPM hypersonic', range: 900, dmg: 450, splash: 11, cost: { treasury: 3000 }, cooldown: 60, targeted: true, salvo: 4, interval: 3, desc: 'Very fast and manoeuvring: cannot be intercepted. Up to 4 in a row, 3 s apart' },
+      { id: 'hpm', name: 'HPM hypersonic', range: 900, dmg: 563, splash: 11, cost: { treasury: 3000 }, cooldown: 60, targeted: true, salvo: 4, interval: 3, desc: 'Very fast and manoeuvring: cannot be intercepted. Up to 4 in a row, 3 s apart' },
     ],
     nuclear: NUCLEAR,
   },

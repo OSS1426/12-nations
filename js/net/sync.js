@@ -15,6 +15,7 @@ const COMMANDS = {
   queueUnit: { own: [0] }, cancelQueued: { own: [0] }, queueResearch: { own: [0] }, setRally: { own: [0] },
   useAbility: { own: [0] }, trade: { seat: 0 }, surrender: { seat: 0 },
   fullAttack: { seat: 0 }, recallAir: { seat: 0, ids: 1 }, hackAnswer: { seat: 0 },
+  demolish: { own: [0] }, orderSalvage: { own: [0] }, fightOn: { seat: 0 },
 };
 const LAUNCHES = new Set(['ballistic', 'nuclear', 'mirv', 'slbm', 'cruise', 'torpedo', 'tomahawk', 'hpm', 'bm_salvo']);
 const r1 = (v) => Math.round(v * 10) / 10;
@@ -73,7 +74,7 @@ export class HostSync {
     for (const p of this.m.projectiles) {
       if (!p.alive) continue;
       pr.push([p.id, p.kind, p.owner, r1(p.pos.x), r1(p.pos.y), r1(p.pos.z), r1(p.to.x), r1(p.to.y), r1(p.to.z), p.targetId || 0, p.targetProjId || 0,
-        Math.round(p.t * 1000) / 1000, r2(p.T), r1(p.from.x), r1(p.from.y), r1(p.from.z), (p.nuclear ? 1 : 0) | (p.heavy ? 2 : 0), r1(p.vy), p.sourceId || 0]);
+        Math.round(p.t * 1000) / 1000, r2(p.T), r1(p.from.x), r1(p.from.y), r1(p.from.z), (p.nuclear ? 1 : 0) | (p.heavy ? 2 : 0) | (p.hbomb ? 4 : 0), r1(p.vy), p.sourceId || 0]);
     }
     this._ent = { e: out, pr };
     this._entFrame = this.frame;
@@ -93,6 +94,9 @@ export class HostSync {
       const o = e.order;
       if (o) d.o = [o.type, o.x != null ? r1(o.x) : null, o.z != null ? r1(o.z) : null, o.targetId || o.buildingId || 0, o.ax != null ? r1(o.ax) : null, o.az != null ? r1(o.az) : null, o.lx != null ? r1(o.lx) : null, o.lz != null ? r1(o.lz) : null];
       if (e.rally) d.r = [r1(e.rally.x), r1(e.rally.z)];
+      if (e.gas) d.g = r2(e.gas);
+      if (e.load) d.lo = e.load;
+      if (e.layQ?.length) d.lq = e.layQ.length;
       if (Object.keys(d).length) out[e.id] = d;
     }
     return out;
@@ -104,7 +108,7 @@ export class HostSync {
       s: round(p.stocks, r1), r: round(p.rates, r2), pw: p.power, sh: [...p.shortages], st: r1(p.stability), po: r1(p.population),
       ix: round(p.indices, r1), it: round(p.indexTarget, r1), md: round(p.mods, (v) => Math.round(v * 1000) / 1000), up: p.upgrades,
       sa: p.stats, mi: p.military || 0, lo: p.low, al: p.alive, fa: p.fallen || null, kn: [...p.known.keys()],
-      fr: r1(p.frustration), hc: p.housing,
+      fr: r1(p.frustration), hc: p.housing, gf: [...p.gasFound], hl: p.headless ? 1 : 0, fo: p.fightOn ? 1 : 0, gs: r1(p.gas || 0), rg: p.rigs || 0,
       // the open hack question, without its answer
       hk: p.hack ? { q: p.hack.q, o: p.hack.options, left: r1(p.hack.until - this.m.time) } : null,
     };
@@ -119,6 +123,10 @@ export class HostSync {
     return {
       t: r2(m.time), e, pr, mine: this._mine(seat), me: this._player(m.players[seat]),
       al: m.players.map((p) => (p.alive ? 1 : 0)), fx,
+      cp: m.players.map((p) => p.capitolId || 0),
+      // sea mines this player may see: their own and the ones their minesweepers found
+      mn: m.mines.filter((mn) => mn.owner === seat || mn.seen.has(seat)).map((mn) => [mn.id, mn.owner, r1(mn.x), r1(mn.z)]),
+      rb: m.rubble.map((rb) => [rb.id, rb.owner, r1(rb.x), r1(rb.z), rb.r, rb.defId]),
       hx: m.players.map((p) => Math.max(0, r1(p.hackedUntil - m.time))),
       ov: m.over ? (m.winner ? m.winner.index : -1) : null,
       st: m.over ? m.players.map((p) => p.stats) : null,
@@ -278,7 +286,6 @@ export class ClientSync {
         if (UNITS[defId]) e = m.spawnUnit(owner, defId, x, z, { id, starting: true, heading: h });
         else if (BUILDINGS[defId]) e = m.spawnBuilding(owner, defId, x, z, { id, constructed: !!(bits & 1) });
         else continue;
-        if (defId === 'capitol') { m.players[owner].capitolId = id; m.players[owner].home = { x, z }; }
         e.x = x; e.z = z; e.y = y; e.heading = h;
         e.net = { x0: x, z0: z, y0: y, h0: h, x1: x, z1: z, y1: y, h1: h, k: 1, dur: this.interval };
         if (!this.first && e.kind === 'unit' && owner === m.local.index && !(bits & 8)) m.dispatchEvent(new CustomEvent('produced', { detail: e }));
@@ -330,7 +337,28 @@ export class ClientSync {
         e.order = { type, x, z, targetId: tid, buildingId: tid, ax, az, lx, lz };
       }
       if (d.r) e.rally = { x: d.r[0], z: d.r[1] };
+      e.gas = d.g || 0;
+      e.load = d.lo || 0;
+      e.layN = d.lq || 0;
     }
+
+    // capitols (the seat of government moves when one falls)
+    (s.cp || []).forEach((id, i) => {
+      const p = m.players[i];
+      if (!p) return;
+      p.capitolId = id || null;
+      const c = id ? m.get(id) : null;
+      if (c) p.home = { x: c.x, z: c.z };
+    });
+    // sea mines and rubble
+    const L = m.local.index;
+    m.mines = (s.mn || []).map(([id, owner, x, z]) => ({ id, owner, x, z, layer: 0, seen: new Set(owner === L ? [] : [L]) }));
+    const rbs = new Set();
+    for (const [id, owner, x, z, r, defId] of s.rb || []) {
+      rbs.add(id);
+      if (!m.rubbleById(id)) m.addRubble({ id, owner, x, z, r, defId });
+    }
+    for (const rb of [...m.rubble]) if (!rbs.has(rb.id)) m.removeRubble(rb);
 
     // our nation
     const p = m.local, me = s.me;
@@ -339,6 +367,10 @@ export class ClientSync {
       p.rates = me.r; p.power = me.pw; p.shortages = new Set(me.sh); p.stability = me.st; p.population = me.po;
       p.indices = me.ix; p.indexTarget = me.it; p.mods = me.md; p.upgrades = me.up; p.stats = me.sa; p.military = me.mi; p.low = me.lo || {};
       p.frustration = me.fr || 0; p.housing = me.hc ?? p.housing;
+      p.gasFound = new Set(me.gf || []); p.gas = me.gs || 0; p.rigs = me.rg || 0; p.fightOn = !!me.fo;
+      const hl = !!me.hl;
+      if (hl && !p.headless && !this.first && p.alive) m.dispatchEvent(new CustomEvent('last-capitol', { detail: { owner: p.index } }));
+      p.headless = hl;
       p.hack = me.hk ? { q: me.hk.q, options: me.hk.o, until: m.time + me.hk.left, target: -1 } : null;
       for (const id of me.kn || []) {
         if (p.known.has(id)) continue;
@@ -362,7 +394,7 @@ export class ClientSync {
       if (this.gone.has(id)) continue;
       let pr = m.projectiles.find((q) => q.id === id);
       if (!pr) {
-        pr = m.spawnProjectile({ kind, owner, from: new V(fx, fy, fz), to: new V(tx, ty, tz), targetId: tid || null, targetProjId: tpid || null, dmg: 0, nuclear: !!(flags & 1), heavy: !!(flags & 2), sourceId: src || null, id });
+        pr = m.spawnProjectile({ kind, owner, from: new V(fx, fy, fz), to: new V(tx, ty, tz), targetId: tid || null, targetProjId: tpid || null, dmg: 0, nuclear: !!(flags & 1), heavy: !!(flags & 2), hbomb: !!(flags & 4), sourceId: src || null, id });
         pr.pos.set(px, py, pz); pr.t = t; pr.T = T; pr.vy = vy;
         pr.obj.position.copy(pr.pos);
       } else {

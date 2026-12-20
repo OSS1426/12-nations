@@ -198,6 +198,7 @@ export class Effects {
     this.wrecks = []; // sinking ships, burning hulks, falling aircraft
     this.emitters = []; // nuclear cloud and radiation particle sources
     this.rubbles = [];
+    this.later = []; // { t, fn }: things to do a moment from now
     // hooks set by the match and the app
     this.modelFor = null; // (defId, owner) => Object3D
     this.onShake = null; // (x, z, strength, seconds) => camera shake
@@ -263,11 +264,53 @@ export class Effects {
   // earthquake, a crater with rubble, and a radiation zone for 10 seconds.
   nuke(x, y, z, radius) {
     this.record?.('nuke', [x, y, z, radius]);
+    this._nuke(x, y, z, radius, 1);
+  }
+
+  // Hydrogen bomb: the nuclear blast at twice the size, then wave after
+  // wave of shockwaves, secondary flashes and a longer radiation zone.
+  hbomb(x, y, z, radius) {
+    this.record?.('hbomb', [x, y, z, radius]);
+    this._nuke(x, y, z, radius, 2);
+    const g = Math.max(0, y);
+    const waves = [[0.7, '#ffe9b8', 4.6], [1.5, '#ffd0a0', 5.4], [2.4, '#f3e6d0', 6.2], [3.4, '#d8f0ff', 7]];
+    for (const [delay, col, mul] of waves) {
+      const ring = new THREE.Mesh(thinRingGeo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+      ring.position.set(x, g + 1, z);
+      this.scene.add(ring);
+      this.items.push({ obj: ring, t: -delay, life: 3.2, kind: 'shock', size: radius * mul * 0.55 });
+      const dome = new THREE.Mesh(domeGeo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
+      dome.position.set(x, g, z);
+      this.scene.add(dome);
+      this.items.push({ obj: dome, t: -delay, life: 1.6, kind: 'shockdome', size: radius * mul * 0.4 });
+      this.later.push({ t: delay, fn: () => { this.onShock?.(x, z, radius * mul * 0.55, 0.8); this.onShake?.(x, z, 0.8, 1.5); this.onFlash?.(0.45); this._fx('explosion', x, g, z, 12); } });
+    }
+    // a second fireball flash and a ring of fires further out
+    const flash2 = new THREE.Mesh(ballGeo, new THREE.MeshBasicMaterial({ color: '#fff1c4', transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending }));
+    flash2.position.set(x, g + radius * 0.35, z);
+    this.scene.add(flash2);
+    this.items.push({ obj: flash2, t: -0.35, life: 1.4, kind: 'nflash', size: radius * 1.3 });
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * 6.28 + Math.random() * 0.4, r = radius * rnd(0.9, 1.4);
+      const fx = x + Math.cos(a) * r, fz = z + Math.sin(a) * r;
+      this._burn(fx, (this.heightAt ? this.heightAt(fx, fz) : 0) + 0.5, fz, rnd(2.5, 4.5), 16);
+    }
+  }
+
+  // Gas bubbling up through the sea (a field nobody has drilled yet).
+  bubbles(x, z) {
+    for (let i = 0; i < 3; i++) {
+      const a = Math.random() * 6.28, r = Math.random() * 5;
+      this.smoke.add({ x: x + Math.cos(a) * r, y: 0.15, z: z + Math.sin(a) * r, vy: rnd(0.3, 0.9), life: rnd(0.8, 1.6), s0: rnd(0.4, 0.8), s1: rnd(1, 1.8), c0: [0.88, 0.97, 1], a: 0.85, drag: 0.4 });
+    }
+  }
+
+  _nuke(x, y, z, radius, k = 1) {
     this._fx('nuke', x, y, z, radius);
     const q = this.quality;
     const g = Math.max(0, y);
     this.onFlash?.(1);
-    this.onShake?.(x, z, 1, 4);
+    this.onShake?.(x, z, 1, 4 * k);
     this.onShock?.(x, z, radius * 3.2, 1);
     // blinding flash
     const flash = new THREE.Mesh(ballGeo, new THREE.MeshBasicMaterial({ color: '#fffbe8', transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending }));
@@ -317,8 +360,8 @@ export class Effects {
     this.scorch(x, z, radius * 1.6);
     // crater and rubble, then the lingering radiation
     this.onCrater?.(x, z, radius * 0.45);
-    this._rubble(x, z, radius * 0.45, 90);
-    this._radiation(x, z, radius * 1.3, 10);
+    this._rubble(x, z, radius * 0.45, 90 * k);
+    this._radiation(x, z, radius * 1.3, 10 * k);
   }
 
   // Conventional heavy blast (ballistic, MIRV, HPM): a jolt and a pressure wave.
@@ -649,6 +692,7 @@ export class Effects {
     switch (name) {
       case 'explosion': this.explosion(a[0], a[1], a[2], a[3], a[4]); break;
       case 'nuke': this.nuke(a[0], a[1], a[2], a[3]); break;
+      case 'hbomb': this.hbomb(a[0], a[1], a[2], a[3]); break;
       case 'tracer': this._tracer(new V(a[0], a[1], a[2]), new V(a[3], a[4], a[5]), a[6], a[7]); break;
       case 'muzzle': this.muzzle(new V(a[0], a[1], a[2]), a[3], a[4]); break;
       case 'flares': this.flares(a[0], a[1], a[2]); break;
@@ -662,6 +706,11 @@ export class Effects {
   }
 
   update(dt) {
+    for (let i = this.later.length - 1; i >= 0; i--) {
+      const l = this.later[i];
+      l.t -= dt;
+      if (l.t <= 0) { this.later.splice(i, 1); l.fn(); }
+    }
     for (let i = this.items.length - 1; i >= 0; i--) {
       const it = this.items[i];
       it.t += dt;
@@ -713,6 +762,7 @@ export class Effects {
           break;
         }
         case 'shock': o.scale.setScalar(it.size * (0.05 + (1 - (1 - k) ** 2) * 0.95)); o.material.opacity = 0.85 * (1 - k); break;
+        case 'shockdome': { const s = it.size * (0.1 + (1 - (1 - k) ** 2) * 0.9); o.scale.set(s, s * 0.35, s); o.material.opacity = 0.32 * (1 - k); break; }
         case 'rad': o.material.opacity = 0.55 * Math.min(1, it.t) * Math.min(1, (it.life - it.t) / 2) * (0.75 + 0.25 * Math.sin(it.t * 6)); break;
         case 'raddome': o.material.opacity = 0.12 * Math.min(1, it.t) * Math.min(1, (it.life - it.t) / 2) * (0.7 + 0.3 * Math.sin(it.t * 4)); break;
       }
@@ -743,7 +793,7 @@ export class Effects {
     for (const s of this.scorches) this.scene.remove(s.obj);
     for (const w of this.wrecks) this.scene.remove(w.root);
     for (const r of this.rubbles) { this.scene.remove(r); r.dispose(); }
-    this.wrecks = []; this.burners = []; this.emitters = []; this.rubbles = [];
+    this.wrecks = []; this.burners = []; this.emitters = []; this.rubbles = []; this.later = [];
     this.smoke.dispose(this.scene);
     this.fire.dispose(this.scene);
     this.items = []; this.trails = []; this.scorches = [];

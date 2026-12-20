@@ -1,4 +1,4 @@
-import { NUCLEAR } from './buildings.js';
+import { NUCLEAR, HBOMB } from './buildings.js';
 
 // Unit catalogue. Numbers are the Equal Mode baseline; Real Mode scales them
 // per nation (see nations.js -> unitModifiers). Every shot, launch and unit
@@ -108,13 +108,13 @@ export const UNITS = {
     name: 'Submarine', domain: 'sea', cat: 'Naval',
     role: 'Fires torpedoes at ships automatically. Dives for stealth, launches heavy torpedoes and cruise missiles, and can be refitted to fire ballistic missiles from under water.',
     hp: 950, armor: 0.3, speed: 7, vision: 38, stealth: 0.35,
-    weapon: { kind: 'torpedo', range: 46, dmg: 170, rof: 0.15, targets: 's', shotCost: { treasury: 60, minerals: 8 } },
+    weapon: { kind: 'torpedo', range: 69, dmg: 170, rof: 0.15, targets: 's', shotCost: { treasury: 60, minerals: 8 } },
     cost: { treasury: 2600, minerals: 380, oil: 120 }, build: 32, from: ['shipyard'],
     upkeep: { treasury: 1.2, oil: 0.08 }, oilUse: 0.2,
     abilities: [
       { id: 'dive', name: 'Dive', offName: 'Surface', toggle: true, cost: {}, cooldown: 3, desc: 'Submerged: almost invisible, 30% slower, no missile launches' },
-      { id: 'torpedo', name: 'Heavy torpedo', range: 80, dmg: 420, splash: 6, cost: { treasury: 180, minerals: 25 }, cooldown: 14, targeted: true, sea: true },
-      { id: 'cruise', name: 'Fire cruise missile', range: 170, dmg: 240, splash: 8, cost: { treasury: 450, minerals: 60, oil: 20 }, cooldown: 24, targeted: true, surfaced: true },
+      { id: 'torpedo', name: 'Heavy torpedo', range: 120, dmg: 420, splash: 6, cost: { treasury: 180, minerals: 25 }, cooldown: 14, targeted: true, sea: true },
+      { id: 'cruise', name: 'Fire cruise missile', range: 255, dmg: 240, splash: 8, cost: { treasury: 450, minerals: 60, oil: 20 }, cooldown: 24, targeted: true, surfaced: true },
       { id: 'slbm_refit', name: 'Refit: ballistic missiles', upgrade: true, grants: 'slbm', cost: { treasury: 2400, minerals: 380, oil: 80 }, cooldown: 0, desc: 'One-time refit that adds an underwater ballistic missile launch' },
       { id: 'slbm', name: 'Launch ballistic missile', range: 520, dmg: 620, splash: 17, cost: { treasury: 1500, minerals: 240, oil: 80 }, cooldown: 45, targeted: true, locked: true },
     ],
@@ -133,19 +133,46 @@ export const UNITS = {
   },
   supply_ship: {
     name: 'Supply & repair ship', domain: 'sea', cat: 'Naval',
-    role: 'Repairs and resupplies ships around it.',
+    role: 'Repairs and resupplies ships around it, and builds gas rigs on gas fields you have found.',
     hp: 1250, armor: 0.25, speed: 8, vision: 38, size: 1.3,
     heal: { rate: 26, radius: 24, domains: 'sea' },
     cost: { treasury: 1500, minerals: 220, oil: 120 }, build: 24, from: ['shipyard'],
-    upkeep: { treasury: 0.8, oil: 0.08 }, oilUse: 0.2,
+    upkeep: { treasury: 0.8, oil: 0.08 }, oilUse: 0.2, seaBuilder: true,
   },
   corvette: {
     name: 'Corvette', domain: 'sea', cat: 'Naval',
-    role: 'Fast, cheap coastal patrol ship.',
+    role: 'Fast, cheap coastal patrol ship. Lays sea mines along a course you draw, and replaces every mine that goes off.',
     hp: 720, armor: 0.25, speed: 13, vision: 46,
     weapon: { kind: 'gun', range: 40, dmg: 22, rof: 1, targets: 'gsam', shotCost: { treasury: 3 } },
     cost: { treasury: 900, minerals: 150, oil: 60 }, build: 16, from: ['shipyard'],
     upkeep: { treasury: 0.5, oil: 0.05 }, oilUse: 0.15,
+    abilities: [
+      { id: 'mines', name: 'Lay sea mines', cost: { treasury: 200 }, cooldown: 2, course: true, desc: 'Draw a course on the sea: a mine every half ship-width, $200 each. Your mines show as faint red flashes; the enemy cannot see them' },
+    ],
+  },
+  minesweeper: {
+    name: 'Minesweeper (MSS)', domain: 'sea', cat: 'Naval',
+    role: 'Finds enemy sea mines around it and clears them, $400 a mine.',
+    hp: 820, armor: 0.3, speed: 10, vision: 44, size: 1.1, sweeper: true,
+    weapon: { kind: 'gun', range: 30, dmg: 10, rof: 1.2, targets: 'sa', shotCost: { treasury: 1 } },
+    cost: { treasury: 1100, minerals: 170, oil: 60 }, build: 16, from: ['shipyard'],
+    upkeep: { treasury: 0.5, oil: 0.05 }, oilUse: 0.12,
+  },
+  drone_boat: {
+    name: 'Drone boat', domain: 'sea', cat: 'Naval',
+    role: 'Unmanned fast boat. Scouts, fires small missiles, and when badly hit rams the nearest enemy ship.',
+    hp: 160, armor: 0, speed: 22, vision: 62, stealth: 0.7, scout: true, size: 0.6,
+    weapon: { kind: 'missile', range: 36, dmg: 34, rof: 0.35, targets: 'gs', shotCost: { treasury: 8, minerals: 1 } },
+    kamikaze: { dmg: 320, splash: 9, below: 0.35 },
+    cost: { treasury: 360, minerals: 30, oil: 10 }, build: 9, from: ['shipyard'],
+    upkeep: { treasury: 0.2 }, oilUse: 0.05,
+  },
+  gas_ship: {
+    name: 'Gas carrier', domain: 'sea', cat: 'Naval',
+    role: 'Cargo ship that shuttles gas from your rigs to the nearest shipyard: $5,000 a load. Up to 3 per nation.',
+    hp: 1000, armor: 0.2, speed: 9, vision: 36, size: 1.2, max: 3, hauler: true,
+    cost: { treasury: 1400, minerals: 180, oil: 60 }, build: 20, from: ['shipyard'],
+    upkeep: { treasury: 0.4, oil: 0.05 }, oilUse: 0.15,
   },
   landing_ship: {
     name: 'Landing ship', domain: 'sea', cat: 'Naval',
@@ -210,11 +237,11 @@ export const UNITS = {
   },
   stealth_bomber: {
     name: 'Stealth bomber', domain: 'air', cat: 'Air',
-    role: 'Nearly invisible to radar. Drops a stick of 5 heavy bombs in a row.',
+    role: 'Nearly invisible to radar. Drops a stick of 5 heavy bombs in a row. Nuclear nations can arm it with a hydrogen bomb.',
     hp: 900, armor: 0.2, speed: 30, vision: 42, fuel: 130, stealth: 0.3, flares: 2,
     weapon: { kind: 'bomb', range: 14, dmg: 300, splash: 12, rof: 0.1, stick: 5, targets: 'gs', shotCost: { treasury: 260, minerals: 40 } },
     cost: { treasury: 5000, minerals: 600, oil: 200 }, build: 40, from: ['airbase'],
-    upkeep: { treasury: 2 }, oilUse: 0.5,
+    upkeep: { treasury: 2 }, oilUse: 0.5, hbomb: HBOMB,
   },
 };
 
