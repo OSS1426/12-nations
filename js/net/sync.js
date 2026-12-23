@@ -301,7 +301,7 @@ export class ClientSync {
         const was = e.constructed;
         e.constructed = !!(bits & 1);
         e.progress = e.constructed ? 1 : prog;
-        if (!was && e.constructed) { e.model.scale.y = 1; m.dispatchEvent(new CustomEvent('constructed', { detail: e })); }
+        if (!was && e.constructed) { m._rising(e); m.dispatchEvent(new CustomEvent('constructed', { detail: e })); }
       }
       e.landed = !!(bits & 2);
       const dived = !!(bits & 4);

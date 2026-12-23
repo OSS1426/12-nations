@@ -28,10 +28,10 @@ export const LEVEL_NOTES = {
 const mobile = matchMedia('(pointer: coarse)').matches;
 
 const PRESETS = {
-  low: { shadows: 0, pixel: 1, standard: false, clouds: 0, cloudLayer: false, post: false, bloom: false, ao: false, msaa: 0, decor: 0.4, water: 0 },
-  medium: { shadows: mobile ? 1024 : 2048, pixel: 1.5, standard: true, clouds: 1, cloudLayer: false, post: false, bloom: false, ao: false, msaa: 0, decor: mobile ? 0.55 : 0.8, water: 1 },
-  high: { shadows: 2048, pixel: mobile ? 1.5 : 2, standard: true, clouds: 1, cloudLayer: true, post: true, bloom: true, ao: false, msaa: 4, decor: mobile ? 0.7 : 1, water: 2 },
-  ultra: { shadows: 4096, pixel: 2, standard: true, clouds: 1, cloudLayer: true, post: true, bloom: true, ao: true, msaa: 4, decor: 1, water: 2 },
+  low: { shadows: 0, pixel: 1, standard: false, clouds: 0, cloudLayer: false, post: false, bloom: false, ao: false, msaa: 0, decor: 0.4, water: 0, modelPx: 90 },
+  medium: { shadows: mobile ? 1024 : 2048, pixel: 1.5, standard: true, clouds: 1, cloudLayer: false, post: false, bloom: false, ao: false, msaa: 0, decor: mobile ? 0.55 : 0.8, water: 1, modelPx: 50 },
+  high: { shadows: 2048, pixel: mobile ? 1.5 : 2, standard: true, clouds: 1, cloudLayer: true, post: true, bloom: true, ao: false, msaa: 4, decor: mobile ? 0.7 : 1, water: 2, modelPx: 38 },
+  ultra: { shadows: 4096, pixel: 2, standard: true, clouds: 1, cloudLayer: true, post: true, bloom: true, ao: true, msaa: 4, decor: 1, water: 2, modelPx: 28 },
 };
 
 function stored(key) {
@@ -148,6 +148,11 @@ export class Picture {
     }
     if (bloomMod) {
       const bloom = new bloomMod.UnrealBloomPass(new THREE.Vector2(w, h), 0.32, 0.5, 0.9);
+      // one invalid or runaway pixel must never be blurred over the whole picture
+      const bright = bloom.materialHighPassFilter;
+      bright.fragmentShader = bright.fragmentShader.replace('float v = luminance', `if (any(isnan(texel)) || any(isinf(texel))) texel = vec4(0.0);
+        texel.rgb = clamp(texel.rgb, 0.0, 40.0);
+        float v = luminance`);
       composer.addPass(bloom);
       this.bloom = bloom;
     }

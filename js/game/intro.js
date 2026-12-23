@@ -10,7 +10,7 @@ import { Match } from './match.js';
 import { esc } from '../ui/icons.js';
 
 export const INTRO_LENGTH = 24;
-const LAUNCH = 10.4, CHASE_END = 15.5, STRIKE_END = 19.5, TITLE = 19.8;
+const ASSAULT = 5, LAUNCH = 10.4, CHASE_END = 15.5, STRIKE_END = 19.5, TITLE = 19.8;
 const CARDS = [
   [0.5, 3.2, 'Twelve nations.'],
   [3.7, 7.1, 'One fragile peace.'],
@@ -23,17 +23,18 @@ const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
 export class Intro {
   // capture: { onFx(t, name, x, y, z, size, kind) } when recording the video
-  constructor({ scene, camera, root, sound, onDone, gate = true, capture = null }) {
+  constructor({ scene, camera, root, sound, onDone, gate = true, capture = null, seed = 41375 }) {
     Object.assign(this, { scene, camera, root, sound, onDone, capture });
     this.t = 0;
     this.started = false;
     this.finished = false;
     this.match = new Match({
-      scene, mode: 'real', seed: 41207,
+      scene, mode: 'real', seed,
       players: [{ nationId: 'aquila', local: true }, { nationId: 'boreal', ai: true }],
     });
     const m = this.match;
     m.fog.revealAll = true;
+    m.eye = camera.position;
     m.effects.onFx = (name, x, y, z, size, kind) => {
       if (this.capture) this.capture.onFx(this.t, name, x, y, z, size, kind);
       else this.sound?.fx(name, x, y, z, size, kind);
@@ -98,27 +99,34 @@ export class Intro {
     m.orderMove(this.jets.map((e) => e.id), far.x, far.z);
 
     // armour: a column crossing toward enemy defenders
-    this.front = ground(at(a, Math.min(150, d * 0.42), 0));
+    this.front = ground(at(a, d * 0.68, 0));
     const tanks = [];
     for (let k = 0; k < 8; k++) {
-      const p = ground(at(this.front, -18 - (k >> 1) * 9, ((k & 1) - 0.5) * 9));
+      const p = ground(at(this.front, (k < 6 ? -10 : -26) - (k >> 1) * 11, ((k & 1) - 0.5) * 15 + ((k >> 1) & 1) * 5));
       tanks.push(m.spawnUnit(0, k < 6 ? 'tank' : 'rocket_artillery', p.x, p.z, { starting: true, heading: Math.atan2(dir.z, dir.x) }));
     }
     this.tanks = tanks;
-    const enemyLine = ground(at(this.front, 42, 0));
+    const enemyLine = ground(at(this.front, 52, 0));
     this.enemyLine = enemyLine;
     this.defenders = [['tank', 0, -8], ['tank', 4, 8], ['soldiers', -6, 0], ['aa_gun', 10, 0], ['soldiers', 2, 16]].map(([id, f, s]) => {
       const p = ground(at(enemyLine, f, s));
       return m.spawnUnit(1, id, p.x, p.z, { starting: true, heading: Math.atan2(-dir.z, -dir.x) });
     });
-    const push = at(enemyLine, 30, 0);
-    m.orderAttackMove(tanks.map((e) => e.id), push.x, push.z);
+    // both sides hold their fire until the shot begins
+    this.push = at(enemyLine, 20, 0);
+    for (const e of [...tanks, ...this.defenders]) e.retarget = ASSAULT + 0.6;
 
     // the missile base that opens the war
     const site = ground(at(a, -10, 34));
     this.base = m.spawnBuilding(0, 'missile_base', site.x, site.z, { constructed: true });
     const cap = m.get(B.capitolId);
     this.target = cap ? { x: cap.x, z: cap.z } : b;
+  }
+
+  _assault() {
+    if (this.assaulted) return;
+    this.assaulted = true;
+    this.match.orderAttackMove(this.tanks.map((e) => e.id), this.push.x, this.push.z);
   }
 
   _launch() {
@@ -161,8 +169,8 @@ export class Intro {
       vel.normalize();
       this._mv = (this._mv || vel.clone()).lerp(vel, 0.12).normalize();
       const k = (t - LAUNCH) / (CHASE_END - LAUNCH);
-      pos = p.clone().addScaledVector(this._mv, -lerp(26, 50, k)).add(V(perp.x * lerp(50, 95, k), lerp(6, 22, k), perp.z * lerp(50, 95, k)));
-      look = p.clone().addScaledVector(this._mv, 14);
+      pos = p.clone().addScaledVector(this._mv, -lerp(9, 15, k)).add(V(perp.x * lerp(19, 34, k), lerp(3, 10, k), perp.z * lerp(19, 34, k)));
+      look = p.clone().addScaledVector(this._mv, 3);
       if (k < 0.42) { // first from beside the launch pad, watching it climb out of its cloud
         const gh = Math.max(0, this.match.world.height(this.base.x, this.base.z));
         const bp = V(this.base.x + perp.x * 85 - dir.x * 60, gh + 22, this.base.z + perp.z * 85 - dir.z * 60);
@@ -176,14 +184,14 @@ export class Intro {
       const k = (t - CHASE_END) / (STRIKE_END - CHASE_END);
       const g = this.target;
       const h = Math.max(0, this.match.world.height(g.x, g.z));
-      pos = V(g.x - dir.x * lerp(135, 105, k) + perp.x * 55, h + lerp(34, 28, k), g.z - dir.z * lerp(135, 105, k) + perp.z * 55);
-      look = V(g.x, h + lerp(30, 14, k), g.z);
+      pos = V(g.x - dir.x * lerp(96, 70, k) + perp.x * lerp(46, 34, k), h + lerp(36, 27, k), g.z - dir.z * lerp(96, 70, k) + perp.z * lerp(46, 34, k));
+      look = V(g.x, h + lerp(22, 11, k), g.z);
     } else {
       // pull up and away for the title
       const k = ease(Math.min(1, (t - STRIKE_END) / (INTRO_LENGTH - STRIKE_END)));
-      const g = this.target;
-      pos = V(g.x - dir.x * lerp(95, 260, k) + perp.x * lerp(60, 120, k), lerp(50, 260, k), g.z - dir.z * lerp(95, 260, k) + perp.z * lerp(60, 120, k));
-      look = V(lerp(g.x, (this.a.x + g.x) / 2, k), 0, lerp(g.z, (this.a.z + g.z) / 2, k));
+      const g = this.target, h0 = Math.max(0, this.match.world.height(g.x, g.z));
+      pos = V(g.x - dir.x * lerp(70, 260, k) + perp.x * lerp(34, 120, k), lerp(h0 + 27, 260, k), g.z - dir.z * lerp(70, 260, k) + perp.z * lerp(34, 120, k));
+      look = V(lerp(g.x, (this.a.x + g.x) / 2, k), lerp(h0 + 11, 0, k), lerp(g.z, (this.a.z + g.z) / 2, k));
     }
     // smooth cuts slightly
     cam.position.copy(pos);
@@ -196,6 +204,7 @@ export class Intro {
     if (!this.started) { this.match.update(0); this._camera(0); return; }
     this.t += dt;
     const t = this.t;
+    if (t >= ASSAULT) this._assault();
     if (t >= LAUNCH) this._launch();
     this.match.update(dt);
     this.match.world.update?.(dt);

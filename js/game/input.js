@@ -5,7 +5,7 @@
 // gives orders on desktop.
 
 import * as THREE from 'three';
-import { getBuildingModel } from './models.js';
+import { getGhost } from './models.js';
 import { BUILDINGS, MINES } from '../data/buildings.js';
 import { MOVE_ORDERS, smoothCourse, resample } from './match.js';
 
@@ -334,8 +334,7 @@ export class Controller extends EventTarget {
 
   beginPlacement(defId, builderId) {
     this.cancelMode();
-    const ghost = getBuildingModel(defId, { team: '#ffffff', biome: 'temperate' });
-    ghost.traverse((o) => { if (o.isMesh) o.material = ghostOk; });
+    const ghost = getGhost(defId, ghostOk);
     ghost.visible = false;
     const def = BUILDINGS[defId];
     const extra = new THREE.Group();
@@ -575,6 +574,7 @@ export class Controller extends EventTarget {
       md.ghost.visible = true;
       const at = c.x != null ? c : g;
       md.ghost.position.set(at.x, BUILDINGS[md.defId].sea ? 0 : this.m.world.height(at.x, at.z), at.z);
+      md.ghost.rotation.y = Math.atan2(at.z, at.x) + Math.PI; // faces the middle of the map, as it will be built
       md.ghost.traverse((o) => { if (o.isMesh && o.parent !== md.ghost.children[md.ghost.children.length - 1]) o.material = ok ? ghostOk : ghostBad; });
     } else if (md.type === 'ability') {
       md.cross.visible = true;

@@ -4,9 +4,9 @@
 
 import * as THREE from 'three';
 import { makeNoise, makeRng } from '../util/rng.js';
-import { mergeGeometries } from '../lib/BufferGeometryUtils.js';
 import { GFX } from './gfx.js';
-import { SKY, withCloudShade } from './scene.js';
+import { ATMOS, SKY, withCloudShade } from './scene.js';
+import { decorShape } from './decor.js';
 
 export const WORLD_SIZE = 640;
 export const GRID = 128; // path-finding / fog grid
@@ -481,37 +481,53 @@ export class World {
     }
     this.decor = [];
     this.decorMaterials = [];
-    const add = (list, parts) => {
-      const count = list.length / 5;
+    const add = (kind, jitter) => {
+      const list = kinds[kind], count = list.length / 5;
       if (!count) return;
-      for (const [g, color, jitter] of parts) {
-        const material = new THREE.MeshLambertMaterial({ color: '#ffffff' });
-        material.onBeforeCompile = (shader) => withCloudShade(shader);
-        material.customProgramCacheKey = () => 'decor-v1';
-        this.decorMaterials.push(material);
-        const mesh = new THREE.InstancedMesh(g, material, count);
+      const leafy = kind !== 'rock';
+      const material = new THREE.MeshLambertMaterial({ color: '#ffffff', vertexColors: true });
+      material.onBeforeCompile = (shader) => {
+        // mottled leaves, and crowns that stir in the wind
+        shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform float uAtmosT;')
+          .replace('#include <begin_vertex>', `#include <begin_vertex>
+            ${leafy ? 'float wk = max(0.0, position.y - 1.2) * 0.02; vec3 wp = instanceMatrix[3].xyz; transformed.x += sin(uAtmosT * 1.7 + wp.x * 0.12 + position.y) * wk; transformed.z += cos(uAtmosT * 1.3 + wp.z * 0.15 + position.x) * wk;' : ''}`);
+        shader.uniforms.uAtmosT = ATMOS.uAtmosT;
+        withCloudShade(shader);
+        shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+          diffuseColor.rgb *= ${leafy ? '0.42 + 0.95' : '0.7 + 0.5'} * smoothstep(0.25, 0.75, texture2D(uCloudTex, vCloudW.xz * 0.62 + vCloudW.y * vec2(0.46, 0.34)).r * 0.6 + texture2D(uCloudTex, vCloudW.zx * 0.21 - vCloudW.y * 0.17).r * 0.4);`);
+      };
+      material.customProgramCacheKey = () => `decor-v3-${leafy}`;
+      this.decorMaterials.push(material);
+      // one mesh per tile of the map, so forests out of view cost nothing
+      const TILES = 5, tiles = new Map();
+      for (let k = 0; k < count; k++) {
+        const key = Math.floor((list[k * 5] / WORLD_SIZE + 0.5) * TILES) * TILES + Math.floor((list[k * 5 + 2] / WORLD_SIZE + 0.5) * TILES);
+        if (!tiles.has(key)) tiles.set(key, []);
+        tiles.get(key).push(k);
+      }
+      const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), ps = new THREE.Vector3(), col = new THREE.Color();
+      for (const ids of tiles.values()) {
+        const mesh = new THREE.InstancedMesh(decorShape(kind, GFX.p.decor < 0.6 ? 1 : 0), material, ids.length);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
-        const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), ps = new THREE.Vector3(), col = new THREE.Color();
-        for (let k = 0; k < count; k++) {
+        const own = [];
+        ids.forEach((k, i) => {
           const s = list[k * 5 + 3];
+          for (let n = 0; n < 5; n++) own.push(list[k * 5 + n]);
           ps.set(list[k * 5], list[k * 5 + 1] - 0.2, list[k * 5 + 2]);
           q.setFromAxisAngle(UP, list[k * 5 + 4]);
           sc.set(s, s * (0.9 + ((k * 37) % 10) / 40), s);
-          mesh.setMatrixAt(k, m4.compose(ps, q, sc));
-          col.set(color).offsetHSL(0, 0, (((k * 53) % 17) / 17 - 0.5) * jitter);
-          mesh.setColorAt(k, col);
-        }
+          mesh.setMatrixAt(i, m4.compose(ps, q, sc));
+          const j = (((k * 53) % 17) / 17 - 0.5) * jitter;
+          mesh.setColorAt(i, col.setRGB(1 + j * 1.4, 1 + j * 0.8, 1 + j * 0.3));
+        });
         mesh.instanceMatrix.needsUpdate = true;
         mesh.computeBoundingSphere();
         root.add(mesh);
-        this.decor.push({ mesh, list });
+        this.decor.push({ mesh, list: own });
       }
     };
-    add(kinds.conifer, [[DECOR_GEO.trunk, '#6a5038', 0.05], [DECOR_GEO.cone, '#3f7448', 0.12]]);
-    add(kinds.broad, [[DECOR_GEO.trunk, '#6d5438', 0.05], [DECOR_GEO.crown, '#5f9446', 0.14]]);
-    add(kinds.palm, [[DECOR_GEO.palmTrunk, '#9a7b55', 0.06], [DECOR_GEO.frond, '#6fa044', 0.12]]);
-    add(kinds.rock, [[DECOR_GEO.rock, '#8b867c', 0.16]]);
+    add('conifer', 0.5); add('broad', 0.6); add('palm', 0.4); add('rock', 0.35);
   }
 
   // Remove trees and rocks around a new building.
@@ -566,6 +582,18 @@ export class World {
     else if (h < snow) out.set(b.mid).lerp(tmp.set(b.high), Math.min(1, (h - 7) / (snow - 7)));
     else out.set(b.high).lerp(tmp.set(b.peak), Math.min(1, (h - snow) / 4));
     out.offsetHSL(0, 0, jitter);
+  }
+
+  // Colour of the dust there: a paler version of the ground (0 to 1 each).
+  soilAt(x, z) {
+    const h = this.height(x, z);
+    const b = (this.nations[this.ownerAt(x, z)] || this.nations[this._nearestNation(x, z)]).biome;
+    b.dust ||= {};
+    const key = h < 2.2 ? 'beach' : h > (b.snowline ?? 20) ? 'peak' : 'low';
+    return (b.dust[key] ||= (() => {
+      const c = new THREE.Color(b[key]).lerp(new THREE.Color('#8d7355'), key === 'low' ? 0.82 : 0.25);
+      return [c.r * 0.9 + 0.1, c.g * 0.9 + 0.1, c.b * 0.9 + 0.1];
+    })());
   }
 
   // Small top-down image of the map for the Target Map.
@@ -624,23 +652,6 @@ export function applyFogOfWar(material, fogTexture) {
 
 // ------------------------------------------------------------------ materials
 const UP = new THREE.Vector3(0, 1, 0);
-
-const DECOR_GEO = {
-  trunk: new THREE.CylinderGeometry(0.22, 0.32, 2.2, 5).translate(0, 1.1, 0),
-  cone: (() => {
-    const a = new THREE.ConeGeometry(1.6, 3.2, 7).translate(0, 3.2, 0);
-    const b = new THREE.ConeGeometry(1.15, 2.4, 7).translate(0, 4.6, 0);
-    return mergeGeometries([a, b]);
-  })(),
-  crown: (() => {
-    const a = new THREE.IcosahedronGeometry(1.7, 0).translate(0, 3.4, 0);
-    const b = new THREE.IcosahedronGeometry(1.2, 0).translate(0.7, 4.3, 0.3);
-    return mergeGeometries([a, b]);
-  })(),
-  palmTrunk: new THREE.CylinderGeometry(0.16, 0.26, 4.2, 5).translate(0, 2.1, 0).applyMatrix4(new THREE.Matrix4().makeShear(0, 0, 0.12, 0, 0, 0)),
-  frond: new THREE.ConeGeometry(2.1, 0.9, 6).translate(0, 4.4, 0).applyMatrix4(new THREE.Matrix4().makeTranslation(0.5, 0, 0)),
-  rock: new THREE.DodecahedronGeometry(1, 0).scale(1, 0.62, 0.85).translate(0, 0.3, 0),
-};
 
 const NOISE_GLSL = `
   float tHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -765,7 +776,7 @@ function waterMaterial(heightTex) {
         #endif
         wcol *= 0.92 + 0.16 * tFbm(vWaterWorld.xz * 0.02 + vec2(uTime * 0.01, 0.0));
         diffuseColor.rgb = mix(wcol, vec3(0.95, 0.97, 1.0), clamp(surf * 0.85 + foam, 0.0, 1.0));
-        diffuseColor.a = mix(0.93, 0.5, shallow) + surf * 0.4 + foam;`)
+        diffuseColor.a = mix(1.0, 0.5, shallow) + surf * 0.4 + foam;`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         {
           // a few travelling swells plus fine ripples
@@ -773,10 +784,14 @@ function waterMaterial(heightTex) {
           float t = uTime;
           vec2 g = vec2(0.0);
           vec2 d1 = normalize(vec2(1.0, 0.35)), d2 = normalize(vec2(-0.45, 1.0)), d3 = normalize(vec2(0.8, -0.6)), d4 = normalize(vec2(-1.0, -0.2));
-          g += d1 * cos(dot(d1, p) * 0.16 - t * 1.1) * 0.16 * 0.22;
-          g += d2 * cos(dot(d2, p) * 0.23 - t * 1.4) * 0.23 * 0.16;
-          g += d3 * cos(dot(d3, p) * 0.41 - t * 1.9) * 0.41 * 0.08;
-          g += d4 * cos(dot(d4, p) * 0.67 - t * 2.5) * 0.67 * 0.05;
+          // bent and strengthened by slow noise so they never line up as a grid;
+          // each swell fades out where it would be finer than a pixel
+          float w1 = tNoise(p * 0.011 + vec2(t * 0.012, 0.0)), w2 = tNoise(p * 0.019 - vec2(0.0, t * 0.015));
+          vec4 ph = vec4(dot(d1, p) * 0.16 + w1 * 9.0 - t * 1.1, dot(d2, p) * 0.23 + w2 * 10.0 - t * 1.4, dot(d3, p) * 0.41 + w1 * 14.0 - t * 1.9, dot(d4, p) * 0.67 + w2 * 16.0 - t * 2.5);
+          vec4 amp = vec4(0.0352, 0.0368, 0.0328, 0.0335) * (1.0 - smoothstep(vec4(0.35), vec4(1.5), fwidth(ph)));
+          amp *= vec4(w2, w1, w2, w1) * 1.5 + 0.2;
+          vec4 sw = cos(ph) * amp;
+          g += d1 * sw.x + d2 * sw.y + d3 * sw.z + d4 * sw.w;
           float nearW = 1.0 - smoothstep(140.0, 380.0, length(cameraPosition - vWaterWorld));
           #if WATER_DETAIL > 0
             float e = 0.3;
@@ -805,6 +820,6 @@ function waterMaterial(heightTex) {
         #endif`);
     withCloudShade(shader, 'vWaterWorld');
   };
-  material.customProgramCacheKey = () => `water-v4-${GFX.p.water}`;
+  material.customProgramCacheKey = () => `water-v6-${GFX.p.water}`;
   return material;
 }

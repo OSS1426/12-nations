@@ -13,8 +13,10 @@ import { World } from './game/world.js';
 import { Tutorial } from './game/tutorial.js';
 import { Intro } from './game/intro.js';
 import { setupScene } from './game/scene.js';
-import { Picture, LEVEL_NAMES } from './game/gfx.js';
-import { setModelLook } from './game/models.js';
+import { Picture, GFX, LEVEL_NAMES } from './game/gfx.js';
+import { setModelLook, warmModels } from './game/models.js';
+import { FLEET } from './game/models/fleet.js';
+import { LIGHTS } from './game/particles.js';
 import { Sound } from './audio/sound.js';
 import { NetLink } from './net/link.js';
 import { HostSync, ClientSync } from './net/sync.js';
@@ -34,10 +36,14 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: !mobile, powerPref
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, 1, 1, 3200);
 const look = setupScene(renderer, scene);
+FLEET.attach(scene);
+LIGHTS.attach(scene);
 // Graphics quality (Auto, Low, Medium, High, Ultra) and the effect chain.
 const picture = new Picture(renderer, scene, camera, look);
+LIGHTS.quality(GFX.p.post);
 picture.onChange = (p) => {
-  setModelLook(p.standard, scene);
+  setModelLook(p.standard);
+  LIGHTS.quality(p.post);
   app.match?.applyQuality();
   app.preview?.world?.setQuality?.();
 };
@@ -211,6 +217,7 @@ function startMatch(opts) {
   }
   const match = new Match({ scene, mode: opts.power, seed: opts.seed, players, localIndex, role, tutorial: kind === 'tutorial', restore: opts.restore || null });
   app.match = match;
+  match.eye = camera.position;
   app.rig = new CameraRig(camera, canvas);
   const home = match.local.home;
   app.rig.setView(home.x, home.z, 150, Math.atan2(-home.z, -home.x) + Math.PI);
@@ -420,6 +427,7 @@ function frame() {
   }
   look.update(dt, camera);
   if (app.match) app.match.world.update?.(dt);
+  FLEET.update(camera, innerHeight);
   picture.render(dt, { battle: !!app.match && !app.match.paused && !app.match.over });
   requestAnimationFrame(frame);
 }
@@ -456,6 +464,7 @@ function boot(saved = {}) {
   let seen = true, live = false;
   try { seen = localStorage.getItem('12n-intro') === '1'; live = sessionStorage.getItem('12n-live') === '1'; } catch { /* storage unavailable */ }
   const signedOut = idleCheck(true);
+  warmModels();
   markActive();
   // the page was refreshed during a Solo battle: carry straight on
   if (live && !signedOut && savedGame()) { requestAnimationFrame(frame); resumeSaved(); return; }

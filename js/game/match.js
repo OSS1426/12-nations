@@ -10,7 +10,8 @@ import { UNITS, PROJECTILES, weaponsOf, abilitiesOf } from '../data/units.js';
 import { BUILDINGS, STARTING_BUILDINGS, RESEARCH, researchCost, researchTime, MAX_BUILDINGS, MAX_POPULATION, MAX_CAPITOLS, CAPITOL_SPACING, MINES, GAS, CAMO } from '../data/buildings.js';
 import { NATION_BY_ID, nationProfile } from '../data/nations.js';
 import { World, WORLD_SIZE, GRID, applyFogOfWar } from './world.js';
-import { getUnitModel, getBuildingModel, makeProjectileModel, makeParachute, makeRubble } from './models.js';
+import { getUnitModel, getBuildingModel, makeProjectileModel, makeParachute, makeRubble, makeScaffold, animateModel, muzzlePoint } from './models.js';
+import { GFX } from './gfx.js';
 import { drawFlag } from '../flags.js';
 import { Effects } from './effects.js';
 import { QUALITY } from './scene.js';
@@ -36,8 +37,33 @@ const shadowGeo = new THREE.CircleGeometry(1, 16).rotateX(-Math.PI / 2);
 const shadowMat = new THREE.MeshBasicMaterial({ color: '#000', transparent: true, opacity: 0.22, depthWrite: false });
 const proxyGeo = new THREE.SphereGeometry(1, 8, 6);
 const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
-const plinthGeo = new THREE.BoxGeometry(1, 1, 1);
-const plinthMat = new THREE.MeshLambertMaterial({ color: '#9a978e' });
+// Retaining wall of stone blocks under a building on a slope.
+const plinthMat = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#6f6b63'; g.fillRect(0, 0, 256, 256);
+  let s = 5; const r = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
+  for (let j = 0; j < 8; j++) for (let i = -1; i < 4; i++) {
+    const x = i * 64 + (j % 2) * 32 + 1.5, y = j * 32 + 1.5, v = 142 + r() * 34, w = 61, h = 29;
+    for (const q of [0, 256]) {
+      g.fillStyle = `rgb(${v},${v * 0.98},${v * 0.93})`; g.fillRect(x + q, y, w, h);
+      g.fillStyle = 'rgba(255,255,255,0.14)'; g.fillRect(x + q, y, w, 3);
+      g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(x + q, y + h - 4, w, 4);
+    }
+  }
+  for (let i = 0; i < 900; i++) { g.fillStyle = `rgba(${r() < 0.5 ? '40,36,30' : '220,216,205'},${r() * 0.12})`; const q = 1 + r() * 7; g.fillRect(r() * 256, r() * 256, q, q * 0.7); }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return new THREE.MeshLambertMaterial({ map: t });
+})();
+function plinthBox(w, h) {
+  const g = new THREE.BoxGeometry(w, h, w), uv = g.attributes.uv, n = g.attributes.normal;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * w / 8, (1 - uv.getY(i)) * (Math.abs(n.getY(i)) > 0.5 ? w : h) / -8);
+  return g;
+}
 const blipGeo = new THREE.SphereGeometry(1, 16, 10);
 const blipMat = new THREE.MeshBasicMaterial({ color: '#ff4d3d', transparent: true, opacity: 0.22, depthWrite: false });
 // hacked power plants and air defences: a flickering wire cage
@@ -112,6 +138,18 @@ export function resample(pts, step) {
   return out;
 }
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const effectsQuality = () => ({ low: 0.45, medium: 0.75, high: 1, ultra: 1.15 })[GFX.level] * (GFX.mobile ? 0.8 : 1);
+// Missiles that climb straight up first, then lean over towards the target.
+const LOFTED = new Set(['ballistic', 'mirv', 'hpm']);
+const climb = (t) => (t < 0.24 ? (t * t) / 0.48 : t - 0.12) / 0.88;
+const _mp = new THREE.Vector3(), _dir = new THREE.Vector3(), _side = new THREE.Vector3(), _top = new THREE.Vector3(), _basis = new THREE.Matrix4();
+// Nose along dir, right way up.
+function pointAlong(obj, dir) {
+  _side.set(-dir.z, 0, dir.x);
+  if (_side.lengthSq() < 1e-5) _side.set(0, 0, 1);
+  _side.normalize();
+  obj.quaternion.setFromRotationMatrix(_basis.makeBasis(dir, _top.crossVectors(_side, dir), _side));
+}
 const angDiff = (a, b) => { let d = b - a; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return d; };
 
 const fmtTime = (s) => (s >= 90 ? `${Math.floor(s / 60)}:${String(Math.ceil(s % 60)).padStart(2, '0')}` : `${Math.ceil(s)}s`);
@@ -172,6 +210,8 @@ export class Match extends EventTarget {
     this.hotspots = new Map();
     this.effects = new Effects(scene);
     this.effects.heightAt = (x, z) => Math.max(0, this.world.height(x, z));
+    this.effects.depthAt = (x, z) => this.world.height(x, z);
+    this.effects.soilAt = (x, z) => this.world.soilAt(x, z);
     this.effects.modelFor = (defId, owner) => {
       const p = this.players[owner];
       if (!p) return null;
@@ -179,12 +219,14 @@ export class Match extends EventTarget {
       if (BUILDINGS[defId]) return getBuildingModel(defId, { team: p.color, biome: p.profile.biome });
       return null;
     };
+    this.effects.quality = effectsQuality();
     this.craters = [];
     this.effects.onCrater = (x, z, r) => { this.world.crater(x, z, r); this.craters.push({ x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10, r: Math.round(r * 10) / 10 }); };
     this.effects.onShock = (x, z, r, strength) => this._shockwave(x, z, r, strength);
     this.radZones = [];
     this.mines = [];   // sea mines: { id, owner, x, z, layer, seen: Set of players who spotted it }
     this.rubble = [];  // demolished buildings: { id, owner, x, z, r, defId, value, work }
+    this.eye = null; // where the camera is, set every frame by the app
     this._setupGas();
     this.fog = new FogOfWar();
     this.root = new THREE.Group();
@@ -477,9 +519,9 @@ export class Match extends EventTarget {
     obj.add(model);
     e.model = model;
     if (!def.sea) {
-      const plinth = new THREE.Mesh(plinthGeo, plinthMat);
       const depth = Math.max(1.5, h - lo + 1.5);
-      plinth.scale.set(def.radius * 2 + 1, depth, def.radius * 2 + 1);
+      const plinth = new THREE.Mesh(plinthBox(def.radius * 2 + 1, depth), plinthMat);
+      plinth.receiveShadow = true;
       plinth.position.y = -depth / 2 + 0.05;
       obj.add(plinth);
     }
@@ -507,7 +549,27 @@ export class Match extends EventTarget {
   _place(e) {
     e.obj.position.set(e.x, e.y, e.z);
     e.model.rotation.y = -e.heading;
-    if (e.kind === 'building' && !e.constructed) e.model.scale.y = 0.12 + 0.88 * e.progress;
+    if (e.kind === 'building') this._rising(e);
+  }
+
+  // A building going up: finished from the ground to the line the builders
+  // have reached, with scaffolding and a tower crane around it.
+  _rising(e) {
+    const m = e.model;
+    if (e.constructed) {
+      m.state.cut = 1e5;
+      if (e.scaffold) { e.obj.remove(e.scaffold); e.scaffold = null; }
+      if (m.userData.flag) m.userData.flag.visible = true;
+      return;
+    }
+    if (!e.scaffold) {
+      e.scaffold = makeScaffold(e.radius, m.tpl.height, this.players[e.owner].color);
+      e.obj.add(e.scaffold);
+      if (m.userData.flag) m.userData.flag.visible = false;
+    }
+    e.scaffold.rotation.y = -e.heading;
+    m.state.cut = e.y + 0.35 + m.tpl.height * e.progress;
+    e.scaffold.userData.jib.rotation.y = Math.sin(this.time * 0.35 + e.id) * 1.3 - 0.8;
   }
 
   get(id) { return this.entities.get(id); }
@@ -975,10 +1037,15 @@ export class Match extends EventTarget {
     const id = ab.id;
     const ground = new THREE.Vector3(point.x, Math.max(0, this.world.height(point.x, point.z)), point.z);
     const from = new THREE.Vector3(e.x, e.y + 3, e.z);
-    if (e.domain === 'sea' && (ab.underwater || id === 'slbm' || id === 'bm_salvo')) from.y = 0;
+    const under = e.domain === 'sea' && (e.dived || ab.underwater);
+    if (id !== 'torpedo') {
+      // out of the silo, tube or hatch whose turn it is; from under the sea, at the surface above it
+      e.aim = { x: point.x, y: ground.y, z: point.z };
+      if (muzzlePoint(e, { cruise: 'cruise', tomahawk: 'cruise', hpm: 'hpm', mirv: 'mirv' }[id] || 'ballistic', _mp)) from.copy(_mp);
+      if (under) from.y = 0;
+    }
     p.stats.launched++;
     if (id === 'cruise' || id === 'tomahawk') {
-      from.y = e.domain === 'sea' ? 3 : 1;
       return this.spawnProjectile({ kind: 'cruise', owner: e.owner, from, to: ground, dmg: ab.dmg * e.dmgMult, splash: ab.splash, sourceId: e.id });
     }
     if (id === 'hpm') return this.spawnProjectile({ kind: 'hpm', owner: e.owner, from, to: ground, dmg: ab.dmg * e.dmgMult, splash: ab.splash, sourceId: e.id });
@@ -1259,7 +1326,7 @@ export class Match extends EventTarget {
       if (u.owner === t.owner && u.jobs) { u.jobs = u.jobs.filter((id) => id !== t.id); if (u.order?.buildingId === t.id) this._nextJob(u); }
     }
     this._remove(t);
-    this.effects.wreck('collapse', t.x, t.y, t.z, t.heading, 0, t.radius, t.defId, t.owner, 0);
+    this.effects.wreck('collapse', t.x, t.y, t.z, t.heading, 0, t.radius, t.defId, t.owner, -1);
     this.effects.puff(t.x, t.y + 2, t.z, t.radius * 0.8);
     const rb = this.addRubble({ owner: t.owner, x: t.x, z: t.z, r: t.radius, defId: t.defId, value: Object.fromEntries(Object.entries(scaleCost(t.paid || t.def.cost, 0.7)).map(([k, v]) => [k, Math.round(v)])), work: Math.max(5, Math.round(t.def.build * 0.3)) });
     this._notify(t.owner, `${t.def.name} demolished: builders can clear the rubble for 70% of its cost`, 'info', 'demolished', rb);
@@ -1483,10 +1550,24 @@ export class Match extends EventTarget {
       name: hbomb ? 'Hydrogen bomb' : nuclear ? 'Nuclear missile' : { ballistic: 'Ballistic missile', mirv: 'MIRV missile', warhead: 'Warhead', cruise: 'Cruise missile', hpm: 'HPM hypersonic missile', sam: 'SAM', abm: 'ABM interceptor', torpedo: heavy ? 'Heavy torpedo' : 'Torpedo', bomb: 'Bomb', rocket: 'Rocket', missile: 'Missile', shell: 'Shell' }[kind],
     };
     if (id != null) nextId = Math.max(nextId, id + 1);
-    if (['missile', 'ballistic', 'mirv', 'cruise', 'sam', 'abm', 'rocket', 'warhead', 'hpm'].includes(kind)) {
+    const dir = LOFTED.has(kind) ? _dir.set(0, 1, 0) : _dir.copy(to).sub(from).normalize();
+    if (kind === 'cruise') _dir.y = 0.25;
+    if (kind === 'rocket' || kind === 'shell') { _dir.y += 4 * (spec.arc || 0); _dir.normalize(); }
+    if (kind === 'bomb') { const s = this.entities.get(sourceId); if (s) _dir.set(Math.cos(s.heading), 0, Math.sin(s.heading)); }
+    pointAlong(obj, dir);
+    if (['missile', 'ballistic', 'mirv', 'cruise', 'sam', 'abm', 'rocket', 'warhead', 'hpm', 'torpedo'].includes(kind)) {
       pr.trail = this.effects.trail(obj, kind, nuclear);
     }
-    if (['ballistic', 'mirv', 'cruise', 'sam', 'abm', 'missile', 'rocket', 'hpm'].includes(kind)) this.effects.launch(from, kind, nuclear);
+    const src = sourceId != null && kind !== 'warhead' ? this.entities.get(sourceId) : null;
+    if (['ballistic', 'mirv', 'cruise', 'sam', 'abm', 'missile', 'rocket', 'hpm'].includes(kind)) {
+      this.effects.launch(from, kind, nuclear, dir);
+      if (LOFTED.has(kind) && from.y < 0.5 && this.world.height(from.x, from.z) < 0) this.effects.burstOut(from.x, from.z); // out of the sea
+    }
+    if (src) {
+      // hatches open, rails go up, guns kick back
+      if (kind === 'shell') src.recoil = 1;
+      else if (LOFTED.has(kind) || kind === 'cruise') { src.launchT = 2.6; src.firedAt = this.time; }
+    }
     if (kind === 'hpm') { pr.weave = (this.rng.next() - 0.5) * 2; pr.wfreq = 2.5 + this.rng.next() * 1.5; }
     if (kind === 'bomb') this.effects._fx('bomb', from.x, from.y, from.z, 1);
     this.projectiles.push(pr);
@@ -1545,7 +1626,7 @@ export class Match extends EventTarget {
         // boost, then a weaving glide, then a steep dive onto the target
         pr.t += dt / pr.T;
         const t = Math.min(1, pr.t);
-        pr.pos.lerpVectors(pr.from, pr.to, t);
+        pr.pos.lerpVectors(pr.from, pr.to, climb(t));
         pr.pos.y += 4 * pr.arcH * t * (1 - t);
         const dx = pr.to.x - pr.from.x, dz = pr.to.z - pr.from.z, len = Math.hypot(dx, dz) || 1;
         const sway = Math.sin(t * Math.PI) * Math.min(16, len * 0.05) * Math.sin(t * Math.PI * pr.wfreq + pr.weave * 3);
@@ -1554,8 +1635,9 @@ export class Match extends EventTarget {
       } else {
         pr.t += dt / pr.T;
         const t = Math.min(1, pr.t);
-        pr.pos.lerpVectors(pr.from, pr.to, t);
+        pr.pos.lerpVectors(pr.from, pr.to, LOFTED.has(pr.kind) ? climb(t) : t);
         pr.pos.y += 4 * pr.arcH * t * (1 - t);
+        if (LOFTED.has(pr.kind)) this._burnOut(pr, t);
         if (pr.kind === 'mirv' && pr.t >= 0.74 && !client) { this._splitMirv(pr); continue; }
         if (pr.t >= 1) { this._impact(pr); continue; }
       }
@@ -1563,10 +1645,17 @@ export class Match extends EventTarget {
       pr.obj.position.copy(pr.pos);
       if (dir.lengthSq() > 1e-6) {
         dir.normalize();
-        pr.obj.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir);
+        pointAlong(pr.obj, dir);
       }
     }
     this.projectiles = this.projectiles.filter((p) => p.alive);
+  }
+
+  // The engine burns out after the climb; the missile coasts over the top.
+  _burnOut(pr, t) {
+    const k = clamp(1 - (t - 0.42) / 0.12, 0, 1);
+    if (pr.trail) pr.trail.k = Math.max(0.22, k);
+    for (const n of pr.obj.nodes) if (n.fx === 'plume') n.power = k * 1;
   }
 
   _flareCheck(pr) {
@@ -1911,7 +2000,9 @@ export class Match extends EventTarget {
     }
     this.pay(p, w.shotCost);
     const spec = PROJECTILES[w.kind];
-    const muzzle = new THREE.Vector3(e.x, e.y + (e.domain === 'air' ? 0 : e.domain === 'sea' ? 2.5 : 1.8), e.z);
+    // the barrel, rail or tube whose turn it is
+    const from = () => muzzlePoint(e, w.ciws ? 'ciws' : w.kind) || new THREE.Vector3(e.x, e.y + (e.domain === 'air' ? 0 : e.domain === 'sea' ? 2.5 : 1.8), e.z);
+    const muzzle = from();
     const dmg = this.dmgOf(e, w);
     if (spec.hitscan) {
       const vsAir = tEnt && tEnt.domain === 'air';
@@ -1926,6 +2017,7 @@ export class Match extends EventTarget {
           if (w.ciws) this._notify(e.owner, `${e.def.name} shot down a ${tProj.name.toLowerCase()}`, 'good', 'ciws');
         }
       } else hitPoint.add(new THREE.Vector3((Math.random() - 0.5) * 6, Math.random() * 2, (Math.random() - 0.5) * 6));
+      e.recoil = 0.45;
       this.effects.tracer(muzzle, hitPoint, w.kind === 'flak' ? '#ffc078' : '#ffe08a', w.ciws ? 'ciws' : w.kind);
       return true;
     }
@@ -1942,12 +2034,15 @@ export class Match extends EventTarget {
       if (salvo > 1 && w.kind === 'rocket') to.add(new THREE.Vector3((Math.random() - 0.5) * 8, 0, (Math.random() - 0.5) * 8));
       if (w.kind === 'bomb') muzzle.y = e.y - 1;
       this.spawnProjectile({
-        kind: w.kind, owner: e.owner, from: muzzle.clone().add(new THREE.Vector3(0, i * 0.4, (i - (salvo - 1) / 2) * 0.8)), to,
+        kind: w.kind, owner: e.owner, from: i ? from() : muzzle.clone(), to,
         targetId: tEnt ? tEnt.id : null, targetProjId: tProj ? tProj.id : null,
         dmg, splash: w.splash || 0, sourceId: e.id,
       });
     }
-    if (w.kind === 'shell') this.effects.muzzle(muzzle, 1, 'shell');
+    if (w.kind === 'shell') {
+      const d = _dir.copy(tp).sub(muzzle).normalize();
+      this.effects.muzzle(muzzle, e.domain === 'sea' ? 1.25 : 1, 'shell', d.x, d.y + 0.2, d.z);
+    }
     return true;
   }
 
@@ -2098,7 +2193,7 @@ export class Match extends EventTarget {
       if (b.progress >= 1) {
         b.constructed = true;
         b.hp = b.maxHp;
-        b.model.scale.y = 1;
+        this._rising(b);
         this.dispatchEvent(new CustomEvent('constructed', { detail: b }));
         this._notify(e.owner, `${b.def.name} complete`, 'good', `built-${b.defId}`, b, 1);
         if (b.defId === 'capitol' && p.headless) {
@@ -2208,7 +2303,7 @@ export class Match extends EventTarget {
     e.drop = { vy: -7 };
     e.y = fromY;
     const chute = makeParachute(this.players[e.owner].color);
-    chute.position.y = 4.5;
+    chute.position.y = 4.8;
     e.obj.add(chute);
     e.chute = chute;
   }
@@ -2997,34 +3092,36 @@ export class Match extends EventTarget {
       if (e.kind === 'building') this._glitch(e, vis && hacked[e.owner] && e.constructed && hackable(e));
       if (!vis) continue;
       e.obj.position.set(e.x, e.landed ? Math.max(0, this.world.height(e.x, e.z)) + 2 : e.y, e.z);
-      e.model.rotation.y = -e.heading;
-      if (e.domain === 'air') {
-        e.model.rotation.x = e.bank;
+      const m = e.model;
+      m.rotation.y = -e.heading;
+      if (e.kind === 'building') { if (!e.constructed) this._rising(e); } else if (e.domain === 'air') {
+        m.rotation.x = -e.bank * 1.25;
+        // helicopters lean into the way they fly; planes lift the nose as they climb
+        const pitch = e.landed ? 0 : e.def.hover ? (e.moving ? -0.16 : 0) : clamp((e.y - (e._vy ?? e.y)) / Math.max(dt, 0.01) * 0.02, -0.3, 0.3);
+        e._vy = e.y;
+        e.pitch = (e.pitch || 0) + (pitch - (e.pitch || 0)) * Math.min(1, dt * 2.5);
+        m.rotation.z = e.pitch;
         e.shadow.position.y = Math.max(0, this.world.height(e.x, e.z)) - e.y + 0.3;
         if (e.rattle > 0) {
           e.rattle -= dt;
           const a = Math.min(1, e.rattle) * 0.35;
-          e.model.rotation.x += (Math.random() - 0.5) * a * 2;
-          e.model.rotation.z = (Math.random() - 0.5) * a;
+          m.rotation.x += (Math.random() - 0.5) * a * 2;
+          m.rotation.z += (Math.random() - 0.5) * a;
           e.obj.position.y += (Math.random() - 0.5) * a * 6;
-        } else e.model.rotation.z = 0;
-      }
-      if (e.kind === 'building' && !e.constructed) e.model.scale.y = 0.12 + 0.88 * e.progress;
-      const turret = e.model.userData.turret;
-      if (turret && e.aim && e.targetId != null) {
-        const yaw = Math.atan2(e.aim.z - e.z, e.aim.x - e.x);
-        turret.rotation.y = -(yaw - e.heading);
-      } else if (turret && e.kind === 'unit') turret.rotation.y *= 0.95;
-      const spin = e.model.userData.spin;
-      if (spin) spin.rotation[e.model.userData.spinAxis || 'y'] += dt * (e.defId === 'drone' ? 25 : e.defId === 'helicopter' ? 30 : 1.5);
-      const spin2 = e.model.userData.spin2;
-      if (spin2) spin2.rotation.z += dt * 40;
-      const flag = e.model.userData.flag;
-      if (flag) flag.rotation.y = Math.sin(this.time * 2 + e.id) * 0.15;
-      if (e.domain === 'sea' && e.kind === 'unit') {
-        e.model.position.y = e.dived ? -1.8 : 0;
-        if (e.moving && Math.random() < dt * 6) this.effects.wake(e.x - Math.cos(e.heading) * e.radius * 0.6, e.z - Math.sin(e.heading) * e.radius * 0.6, e.radius * 0.35);
-      }
+        }
+      } else if (e.domain === 'sea') {
+        // rides the swell, leans in turns, slides under when diving
+        const t = this.time + e.id * 1.7, k = e.dived ? 0.1 : 1.6 / (2 + e.radius * 0.35);
+        const turn = angDiff(e._hd ?? e.heading, e.heading) / Math.max(dt, 0.01);
+        e._hd = e.heading;
+        e.lean = (e.lean || 0) + (clamp(turn * 0.1, -0.1, 0.1) - (e.lean || 0)) * Math.min(1, dt * 1.5);
+        m.rotation.x = Math.sin(t * 0.9) * 0.045 * k - e.lean;
+        m.rotation.z = Math.sin(t * 0.63) * 0.022 * k;
+        e.depth = (e.depth || 0) + ((e.dived ? -1.8 : 0) - (e.depth || 0)) * Math.min(1, dt * 1.2);
+        m.position.y = e.depth + Math.sin(t * 0.75) * 0.1 * k;
+      } else this._onSlope(e, dt);
+      animateModel(e, dt, this.time);
+      this._exhaust(e, dt);
     }
     for (const pr of this.projectiles) {
       const q = reveal ? 2 : this.trackOf(pr, L);
@@ -3042,6 +3139,59 @@ export class Match extends EventTarget {
     }
     this._seaVisuals(dt, reveal);
     this._camoVisuals();
+  }
+
+  // Ground units lie along the slope they stand on.
+  _onSlope(e, dt) {
+    const m = e.model;
+    if (e.drop) { m.rotation.x = m.rotation.z = 0; e._sx = null; return; }
+    if (e._sx == null || Math.abs(e.x - e._sx) + Math.abs(e.z - e._sz) > 0.35 || e._sh !== e.heading) {
+      e._sx = e.x; e._sz = e.z; e._sh = e.heading;
+      const c = Math.cos(e.heading), s = Math.sin(e.heading), l = 2.1, w = 1.5, H = this.world;
+      e._pitch = Math.atan2(H.height(e.x + c * l, e.z + s * l) - H.height(e.x - c * l, e.z - s * l), l * 2);
+      e._roll = -Math.atan2(H.height(e.x - s * w, e.z + c * w) - H.height(e.x + s * w, e.z - c * w), w * 2);
+    }
+    const k = Math.min(1, dt * 7), f = e.defId === 'soldiers' ? 0.6 : 1;
+    m.rotation.z += (clamp(e._pitch, -0.6, 0.6) * f - m.rotation.z) * k;
+    m.rotation.x += (clamp(e._roll, -0.6, 0.6) * f - m.rotation.x) * k;
+  }
+
+  // Dust, wakes, chimney smoke, and smoke from damage. Only for what the
+  // camera is close enough to show.
+  _exhaust(e, dt) {
+    const cam = this.eye;
+    const d = cam ? Math.hypot(cam.x - e.x, cam.y - e.y, cam.z - e.z) : 200;
+    if (d > 420) return;
+    const fx = this.effects, k = fx.quality * (d < 160 ? 1 : 0.5), m = e.model;
+    const at = (p) => m.localToWorld(_mp.set(p[0], p[1], p[2]));
+    const hurt = 1 - e.hp / e.maxHp;
+    if (hurt > 0.45 && (e.kind === 'unit' || e.constructed) && !e.dived && Math.random() < dt * 9 * k) {
+      const s = e.kind === 'building' ? e.radius * 0.26 : e.domain === 'ground' ? 1.1 : 1.6;
+      if (e.kind === 'building') {
+        // up to three spots on the roof burn
+        const n = 1 + (hurt > 0.6) + (hurt > 0.75), i = (Math.random() * n) | 0, T = m.tpl.tops, v = at(T[(e.id * 7 + i * 31) % T.length]);
+        fx.smoulder(v.x, v.y + 0.2, v.z, s, hurt);
+      } else fx.smoulder(e.x, e.obj.position.y + (e.domain === 'air' ? 0 : m.tpl.height * m.scale.y * 0.4), e.z, s, hurt);
+    }
+    if (e.kind === 'building') {
+      if (!e.constructed || d > 300) return;
+      const sm = m.spots?.smoke, st = m.spots?.steam;
+      for (const [list, steam] of [[sm, false], [st, true]]) if (list) for (const p of list) if (Math.random() < dt * 2.6 * k) { const v = at(p); fx.chimney(v.x, v.y, v.z, p[3] || 0.5, steam); }
+      return;
+    }
+    if (!e.moving) return;
+    if (e.domain === 'ground') {
+      if (!e.drop && d < 260 && e.defId !== 'soldiers' && Math.random() < dt * 11 * k) {
+        const s = Math.random() < 0.5 ? 1 : -1, c = Math.cos(e.heading), n = Math.sin(e.heading);
+        fx.dust(e.x - c * 2.6 - n * s * 1.3, e.y, e.z - n * 2.6 + c * s * 1.3, 1.35);
+      }
+    } else if (e.domain === 'sea') {
+      if (!e.dived && Math.random() < dt * 5 * k) fx.wake(e.x - Math.cos(e.heading) * e.radius * 0.7, e.z - Math.sin(e.heading) * e.radius * 0.7, e.radius * 0.3);
+    } else if (e.def.hover && Math.random() < dt * 12 * k) {
+      // rotor wash
+      const g = Math.max(0, this.world.height(e.x, e.z));
+      if (e.y - g < 16) { const a = Math.random() * 6.28; fx.dust(e.x + Math.cos(a) * 3.5, g, e.z + Math.sin(a) * 3.5, 1.7, 0.8); }
+    }
   }
 
   _camoVisuals() {
@@ -3147,6 +3297,7 @@ export class Match extends EventTarget {
 
   // Graphics quality changed: ground markers stand in for real shadows when those are off.
   applyQuality() {
+    this.effects.quality = effectsQuality();
     this.world.setQuality?.();
     for (const e of this.entities.values()) {
       if (e.kind === 'unit' && e.shadow) e.shadow.visible = e.domain === 'air' || !QUALITY.shadows;
