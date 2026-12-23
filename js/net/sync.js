@@ -128,6 +128,8 @@ export class HostSync {
       mn: m.mines.filter((mn) => mn.owner === seat || mn.seen.has(seat)).map((mn) => [mn.id, mn.owner, r1(mn.x), r1(mn.z)]),
       rb: m.rubble.map((rb) => [rb.id, rb.owner, r1(rb.x), r1(rb.z), rb.r, rb.defId]),
       hx: m.players.map((p) => Math.max(0, r1(p.hackedUntil - m.time))),
+      // camouflage fields: [on, generator, x0, z0, x1, z1, ...] or 0
+      cf: m.players.map((p) => (p.camo ? [p.camo.on ? 1 : 0, p.camo.gen ? 1 : 0, ...p.camo.poly.flatMap((q) => [r1(q.x), r1(q.z)])] : 0)),
       ov: m.over ? (m.winner ? m.winner.index : -1) : null,
       st: m.over ? m.players.map((p) => p.stats) : null,
     };
@@ -384,6 +386,14 @@ export class ClientSync {
     }
     s.al.forEach((a, i) => { if (i !== m.local.index) m.players[i].alive = !!a; });
     (s.hx || []).forEach((left, i) => { m.players[i].hackedUntil = left > 0 ? m.time + left : 0; });
+    (s.cf || []).forEach((c, i) => {
+      const p = m.players[i];
+      if (!p) return;
+      if (!c) { p.camo = null; return; }
+      const poly = [];
+      for (let k = 2; k + 1 < c.length; k += 2) poly.push({ x: c[k], z: c[k + 1] });
+      p.camo = { key: 'net', poly, on: !!c[0], gen: !!c[1] };
+    });
 
     // missiles and shells
     const seenP = new Set();

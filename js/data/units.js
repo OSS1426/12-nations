@@ -141,13 +141,13 @@ export const UNITS = {
   },
   corvette: {
     name: 'Corvette', domain: 'sea', cat: 'Naval',
-    role: 'Fast, cheap coastal patrol ship. Lays sea mines along a course you draw, and replaces every mine that goes off.',
+    role: 'Fast, cheap coastal patrol ship. Lays sea mines along a course you set (start, end and 5 pivot points), and replaces every mine that goes off.',
     hp: 720, armor: 0.25, speed: 13, vision: 46,
     weapon: { kind: 'gun', range: 40, dmg: 22, rof: 1, targets: 'gsam', shotCost: { treasury: 3 } },
     cost: { treasury: 900, minerals: 150, oil: 60 }, build: 16, from: ['shipyard'],
     upkeep: { treasury: 0.5, oil: 0.05 }, oilUse: 0.15,
     abilities: [
-      { id: 'mines', name: 'Lay sea mines', cost: { treasury: 200 }, cooldown: 2, course: true, desc: 'Draw a course on the sea: a mine every half ship-width, $200 each. Your mines show as faint red flashes; the enemy cannot see them' },
+      { id: 'mines', name: 'Lay sea mines', cost: { treasury: 200 }, cooldown: 2, course: true, desc: 'Set a course on the sea (start, end, 5 pivots to drag), then Apply: a mine every half ship-width, $200 each. Your mines show as faint red flashes; the enemy cannot see them' },
     ],
   },
   minesweeper: {

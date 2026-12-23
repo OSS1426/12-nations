@@ -7,6 +7,8 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from '../lib/BufferGeometryUtils.js';
+import { GFX } from './gfx.js';
+import { withCloudShade } from './scene.js';
 
 const geoCache = new Map();
 const matCache = new Map();
@@ -366,7 +368,7 @@ function buildUnit(defId, opts) {
   // stay readable next to buildings from a strategic camera height.
   const domainScale = opts.domain === 'air' ? 1.7 : opts.domain === 'sea' ? 1.25 : 1.55;
   const scale = (opts.tier === 3 ? 1.06 : opts.tier === 1 ? 0.94 : 1) * domainScale;
-  return bake(g, scale);
+  return bake(g, scale, opts.domain === 'air' ? 0 : 0.9);
 }
 
 const templates = new Map();
@@ -518,6 +520,25 @@ const BUILDING_BUILDERS = {
     box(head, 0.6, 0.6, 0.6, mat(C.dark), -0.2, -0.6, 0);
     g.userData.spin = head; g.userData.spinAxis = 'y';
   },
+  camo_tower(g, o) {
+    // a slim lattice mast with a spinning field emitter on top and a small generator shed
+    cyl(g, 2.3, 2.5, 0.35, mat(C.concrete), 0, 0, 0, 12);
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      const leg = box(g, 0.22, 9.4, 0.22, mat(C.metal), Math.cos(a) * 1.05, 0.3, Math.sin(a) * 1.05);
+      leg.rotation.set(Math.sin(a) * 0.1, 0, -Math.cos(a) * 0.1);
+    }
+    for (const y of [2.6, 5, 7.2]) cyl(g, 0.95 - y * 0.06, 0.95 - y * 0.06, 0.12, mat(C.metal), 0, y, 0, 6);
+    cyl(g, 0.55, 0.55, 0.5, mat(o.team), 0, 9.3, 0, 10);
+    const head = new THREE.Group(); head.position.set(0, 10.3, 0); g.add(head);
+    const ring = new THREE.Mesh(geo('camoring', () => new THREE.TorusGeometry(1.25, 0.16, 6, 20).rotateX(Math.PI / 2)), mat('#7ff5d6', { emissive: '#21b38f' }));
+    head.add(ring);
+    for (let i = 0; i < 3; i++) { const fin = box(head, 0.12, 1.1, 0.9, mat(C.light), 0, -0.4, 0); fin.rotation.y = (i / 3) * Math.PI * 2; fin.position.set(Math.cos((i / 3) * Math.PI * 2) * 0.7, -0.4, Math.sin((i / 3) * Math.PI * 2) * 0.7); }
+    sphere(head, 0.42, mat('#9ffbe3', { emissive: '#2fd9b0' }), 0, 0.2, 0);
+    g.userData.spin = head; g.userData.spinAxis = 'y';
+    box(g, 1.5, 1.1, 1.1, mat('#6e7356'), 1.6, 0.35, 1.2);
+    cyl(g, 0.12, 0.12, 0.8, mat(C.dark), 2.1, 1.45, 1.4, 6);
+  },
   sam_site(g, o) {
     box(g, 7, 0.3, 7, mat(C.concrete));
     const launcher = new THREE.Group(); launcher.position.set(0, 1, 0); g.add(launcher);
@@ -589,7 +610,7 @@ export function getBuildingModel(defId, opts) {
     const g = new THREE.Group();
     const o = { team: opts.team, flagTexture: opts.flagTexture, camo: CAMO[opts.biome] };
     (BUILDING_BUILDERS[defId] || BUILDING_BUILDERS.army_base)(g, o);
-    templates.set(key, bake(g, 1));
+    templates.set(key, bake(g, 1, 2.2));
   }
   return instance(templates.get(key));
 }
@@ -598,10 +619,75 @@ export function getBuildingModel(defId, opts) {
 // Each model is assembled from many primitives. To keep draw calls low on
 // phones, all static parts are merged into one vertex-coloured mesh; parts
 // that move (turrets, radar dishes, propellers) are merged separately.
-const bakedMaterial = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+// Each vertex also carries its glow (lights, hot noses) and its surface:
+// glass and metal shine, concrete stays matt. Parts near the ground are
+// darkened a little, as real contact shadow would do.
 const DYNAMIC = ['turret', 'spin', 'spin2', 'flag'];
+const SURF = new Map([
+  [C.glass, [0.12, 0.1]], [C.water, [0.1, 0]],
+  [C.metal, [0.42, 0.5]], [C.light, [0.4, 0.42]], [C.white, [0.5, 0.15]], [C.dark, [0.55, 0.3]],
+  [C.naval, [0.5, 0.35]], [C.navalDark, [0.5, 0.35]], [C.deck, [0.8, 0.1]], [C.air, [0.38, 0.45]], [C.airDark, [0.42, 0.4]],
+  [C.stealth, [0.55, 0.25]], [C.stone, [0.9, 0]], [C.concrete, [0.92, 0]], [C.tarmac, [0.95, 0]], [C.earth, [1, 0]],
+  [C.field, [1, 0]], [C.crop, [1, 0]], [C.roof, [0.7, 0.2]],
+].map(([hex, v]) => [new THREE.Color(hex).getHexString(), v]));
+const SURF_DEFAULT = [0.7, 0.06];
+// Light walls of buildings get rows of windows (drawn by the shader).
+const FACADE = new Set([C.white, '#d9d4c8', '#8e8a80'].map((hex) => new THREE.Color(hex).getHexString()));
 
-function collect(node, rootInv, skip, out) {
+function bakedLook(material) {
+  material.onBeforeCompile = (shader) => {
+    withCloudShade(shader);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec3 emis;\nattribute vec2 surf;\nattribute vec2 fac;\nvarying vec3 vEmis;\nvarying vec2 vSurf;\nvarying vec2 vFac;\nvarying vec3 vFacN;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvEmis = emis;\nvSurf = surf;\nvFac = fac;\nvFacN = normalize(mat3(modelMatrix) * objectNormal);');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vEmis;\nvarying vec2 vSurf;\nvarying vec2 vFac;\nvarying vec3 vFacN;\nfloat gWin = 0.0;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          // light weathering so surfaces don't look like plastic
+          vec2 a = vec2(vCloudW.x + vCloudW.z, vCloudW.y * 1.7) * 0.13;
+          float w1 = texture2D(uCloudTex, a).r;
+          float w2 = texture2D(uCloudTex, vCloudW.xz * 0.21 + vCloudW.y * 0.07).r;
+          diffuseColor.rgb *= 0.86 + 0.24 * (w1 * 0.5 + w2 * 0.5);
+          // windows on building walls, fading to a soft tint far away
+          vec3 fn = normalize(vFacN);
+          if (vFac.y > 0.0 && abs(fn.y) < 0.3) {
+            float u = abs(fn.x) > abs(fn.z) ? vCloudW.z : vCloudW.x;
+            float y = vFac.x;
+            float rows = step(0.9, y) * step(y, vFac.y - 0.55);
+            float cx = fract(u * 0.62 + 0.1), cy = fract((y - 0.9) * 0.71);
+            float win = rows * step(0.22, cx) * step(cx, 0.74) * step(0.3, cy) * step(cy, 0.82);
+            float far = smoothstep(110.0, 260.0, length(cameraPosition - vCloudW));
+            gWin = mix(win, rows * 0.3, far);
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.07, 0.1, 0.14), gWin * 0.85);
+          }
+        }`)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vEmis * 2.2;')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(vSurf.x, 0.1, gWin);')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = mix(vSurf.y, 0.6, gWin);');
+  };
+  material.customProgramCacheKey = () => `baked-${material.type}-v4`;
+  return material;
+}
+const BAKED = {
+  standard: bakedLook(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.7, metalness: 0.06, envMapIntensity: 0.85 })),
+  simple: bakedLook(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })),
+};
+let bakedMaterial = GFX.p.standard ? BAKED.standard : BAKED.simple;
+
+// Graphics quality: models use full shading (sky reflections, shine) or
+// simple shading. Swaps the material on templates and on what is in the scene.
+export function setModelLook(standard, scene) {
+  const next = standard ? BAKED.standard : BAKED.simple;
+  if (next === bakedMaterial) return;
+  const prev = bakedMaterial;
+  bakedMaterial = next;
+  const swap = (o) => { if (o.material === prev) o.material = next; };
+  for (const t of templates.values()) t.traverse(swap);
+  scene?.traverse(swap);
+}
+
+function collect(node, rootInv, skip, out, reach, building) {
   if (skip.has(node)) return;
   if (node.isMesh && !node.material.map) {
     const src = node.geometry.index ? node.geometry.toNonIndexed() : node.geometry;
@@ -609,21 +695,40 @@ function collect(node, rootInv, skip, out) {
     g.setAttribute('position', src.attributes.position.clone());
     g.setAttribute('normal', src.attributes.normal.clone());
     g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(rootInv, node.matrixWorld));
-    const col = node.material.color.clone();
-    if (node.material.emissive) col.add(node.material.emissive);
+    const col = node.material.color;
+    const em = node.material.emissive || BLACK;
+    const [rough, metal] = SURF.get(col.getHexString()) || SURF_DEFAULT;
     const n = g.attributes.position.count;
-    const arr = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) { arr[i * 3] = col.r; arr[i * 3 + 1] = col.g; arr[i * 3 + 2] = col.b; }
+    const arr = new Float32Array(n * 3), emis = new Float32Array(n * 3), surf = new Float32Array(n * 2), fac = new Float32Array(n * 2).fill(-1);
+    const pos = g.attributes.position;
+    if (building && node.geometry.type === 'BoxGeometry' && FACADE.has(col.getHexString())) {
+      g.computeBoundingBox();
+      const b = g.boundingBox, h = b.max.y - b.min.y;
+      if (h >= 2.6 && Math.max(b.max.x - b.min.x, b.max.z - b.min.z) >= 2.8) {
+        for (let i = 0; i < n; i++) { fac[i * 2] = pos.getY(i) - b.min.y; fac[i * 2 + 1] = h; }
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      let ao = 1;
+      if (reach > 0) { const t = Math.min(1, Math.max(0, pos.getY(i) / reach)); ao = 0.6 + 0.4 * t * t * (3 - 2 * t); }
+      arr[i * 3] = col.r * ao; arr[i * 3 + 1] = col.g * ao; arr[i * 3 + 2] = col.b * ao;
+      emis[i * 3] = em.r; emis[i * 3 + 1] = em.g; emis[i * 3 + 2] = em.b;
+      surf[i * 2] = rough; surf[i * 2 + 1] = metal;
+    }
     g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+    g.setAttribute('emis', new THREE.BufferAttribute(emis, 3));
+    g.setAttribute('surf', new THREE.BufferAttribute(surf, 2));
+    g.setAttribute('fac', new THREE.BufferAttribute(fac, 2));
     out.push(g);
   }
-  for (const c of node.children) collect(c, rootInv, skip, out);
+  for (const c of node.children) collect(c, rootInv, skip, out, reach, building);
 }
+const BLACK = new THREE.Color(0, 0, 0);
 
-function bakeNode(node, skip) {
+function bakeNode(node, skip, reach = 0) {
   node.updateMatrixWorld(true);
   const parts = [];
-  collect(node, new THREE.Matrix4().copy(node.matrixWorld).invert(), skip, parts);
+  collect(node, new THREE.Matrix4().copy(node.matrixWorld).invert(), skip, parts, reach, reach > 2);
   if (!parts.length) return null;
   const mesh = new THREE.Mesh(mergeGeometries(parts), bakedMaterial);
   mesh.castShadow = true;
@@ -631,14 +736,14 @@ function bakeNode(node, skip) {
   return mesh;
 }
 
-function bake(g, scale) {
+function bake(g, scale, reach = 0) {
   const dyn = {};
   for (const k of DYNAMIC) if (g.userData[k]) dyn[k] = g.userData[k];
   const spinAxis = g.userData.spinAxis;
   g.userData = {};
   const skip = new Set(Object.values(dyn));
   const root = new THREE.Group();
-  const body = bakeNode(g, skip);
+  const body = bakeNode(g, skip, reach);
   if (body) root.add(body);
   for (const [k, node] of Object.entries(dyn)) {
     let holder;

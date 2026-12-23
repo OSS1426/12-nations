@@ -21,6 +21,13 @@ export const CAPITOL_SPACING = 90; // capitols can't stand closer than this to e
 // Spacing: half a cargo ship's width, so no ship slips between two mines.
 export const MINES = { cost: { treasury: 200 }, spacing: 7.5, dmg: 520, splash: 9, trigger: 6.5, max: 120, sweepCost: { treasury: 400 }, sweepTime: 2.5, sweepRange: 36 };
 
+// Camouflage towers: 3 to 8 towers hide what stands inside the shape they
+// make (up to 10 buildings, plus units) from enemy eyes and radar. Towers stand
+// within `span` of each other, so a field covers about a 50 x 50 block: 10
+// mid-sized buildings. The field needs electricity; one tower's backup
+// generator keeps it up for 45 s in a blackout (or after a hack).
+export const CAMO = { min: 3, max: 8, span: 60, buildings: 10, close: 10, genTime: 45, minPower: 0.5, margin: 4 };
+
 // Natural gas: 2 hidden fields at sea per 2 players. Found by aircraft or
 // ships (bubbles on the water), drilled by a rig the supply ship builds, and
 // sold by gas carriers: every load they bring to a shipyard pays $5,000.
@@ -124,6 +131,14 @@ export const BUILDINGS = {
     role: 'Anti-ballistic missiles. Needs radar to see incoming warheads.',
     cost: { treasury: 1800, minerals: 340 }, build: 26, power: -11,
     weapon: { kind: 'abm', range: 130, dmg: 9999, rof: 0.35, targets: 'b', shotCost: { treasury: 300, minerals: 40 } },
+  },
+  camo_tower: {
+    name: 'Camouflage tower', cat: 'Defence', radius: 2.5, hp: 650, armor: 0.25, vision: 22, camo: true, limit: CAMO.max,
+    role: 'Build 3 to 8, within 60 of each other: everything of yours inside the shape they make (up to 10 buildings) disappears from enemy eyes and radar. Needs power; a backup generator keeps it up for 45 s.',
+    cost: { treasury: 5000 }, build: 22, power: -6,
+    abilities: [
+      { id: 'generator', name: 'Backup generator', cost: { oil: 30 }, cooldown: 150, desc: 'Keeps the camouflage up for 45 s without electricity. Starts by itself in a blackout when it is ready' },
+    ],
   },
   missile_base: {
     name: 'Secret missile base', cat: 'Strategic', radius: 5, hp: 1600, armor: 0.5, vision: 24, hidden: true,

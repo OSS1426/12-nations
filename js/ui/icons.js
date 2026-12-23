@@ -82,6 +82,10 @@ const P = {
   sam_site: '<path d="M2.5 21h19 M5 21v-4h9v4 M7 17l7.5-9.5 M10.5 17L18 7.5 M14.5 7.5l1-2.4 1.6 1.4 M18 7.5l1-2.4 1.6 1.4"/>',
   abm_site: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z M12 17V8.5 M9.5 11L12 8.5l2.5 2.5"/>',
   missile_base: '<path d="M2.5 21h19 M6 21v-8.5h12V21 M10 12.5V6l2-3 2 3v6.5"/>',
+  trophy: '<path d="M8 4h8v5a4 4 0 01-8 0z M8 6H4.5v1.5A3.5 3.5 0 008 11 M16 6h3.5v1.5A3.5 3.5 0 0116 11 M12 13v4 M8.5 20.5h7 M9.5 20.5l1-3.5h3l1 3.5"/>',
+  camo_tower: '<path d="M12 21V8.5 M9 21l3-12.5L15 21 M9.8 15h4.4 M7.5 5.5a6 6 0 019 0 M5 3a9.5 9.5 0 0114 0"/><circle cx="12" cy="8" r="1.3"/>',
+  generator: '<rect x="3" y="7" width="15" height="11" rx="1.5"/><path d="M18 10h3v5h-3 M11.5 9l-3 4.5h3l-2 3.5 M6 18v2.5M15 18v2.5"/>',
+  camo: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z M8 10l2.5 1.5L13 9l3 2.5 M8 14.5l3-1 2.5 1.5 2.5-1.5"/>',
   hospital: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M12 8v8M8 12h8"/>',
   university: '<path d="M2 9.5L12 5l10 4.5-10 4.5z M6 11.5V16c2 2 10 2 12 0v-4.5 M21.5 10v5"/>',
   stadium: '<ellipse cx="12" cy="10" rx="9" ry="5"/><ellipse cx="12" cy="10" rx="4.8" ry="2.4"/><path d="M3 10v4c0 2.8 4 5 9 5s9-2.2 9-5v-4"/>',
@@ -121,6 +125,7 @@ const P = {
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.6 3.8 5.6 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.6-3.8-9S9.4 5.6 12 3z"/>',
   exit: '<path d="M14 4h5v16h-5 M10 8l-4 4 4 4 M6 12h10"/>',
   load: '<path d="M4 6.5h6l2 2h8V19H4z M12 11v5.5M9.5 14l2.5 2.5 2.5-2.5"/>',
+  graphics: '<path d="M3 18l5.5-7 4 5 3-3.5L21 18z"/><circle cx="16.5" cy="7" r="2.2"/><path d="M3 4.5h18v15H3z"/>',
 };
 
 export function icon(name, cls = '') {

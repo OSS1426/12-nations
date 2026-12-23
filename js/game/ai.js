@@ -118,6 +118,8 @@ export class AIController {
       ['uranium_mine', this.L.all && p.profile.nuclear && time > 420 ? 1 : 0],
       ['enrichment', this.L.all && p.profile.nuclear && time > 480 ? 1 : 0],
       ['university', this.L.all && time > 300 ? 1 : 0],
+      // hard: a camouflage field over the capitol (3 towers around it)
+      ['camo_tower', this.L.all && !this.passive && time > 380 && p.stocks.treasury > 9000 ? 3 : 0],
       // spread the government out: a second capitol (and a third on hard)
       ['capitol', !this.passive && this.L.naval && time > 540 && p.stocks.treasury > 11000 ? Math.min(MAX_CAPITOLS, this.L.all ? 3 : 2) : 0],
     ];
@@ -135,7 +137,9 @@ export class AIController {
         if (count(id) >= n) continue;
         const cost = BUILDINGS[id].cost;
         if ((p.stocks.treasury - (cost.treasury || 0)) < reserve || !m.canAfford(p, cost)) continue;
-        const spot = id === 'capitol' && count('capitol') ? m.findBuildSpot(p.index, id, p.home, CAPITOL_SPACING + 4, CAPITOL_SPACING + 70, this.rng) : m.findBuildSpot(p.index, id, p.home, 16, 75, this.rng);
+        const spot = id === 'capitol' && count('capitol') ? m.findBuildSpot(p.index, id, p.home, CAPITOL_SPACING + 4, CAPITOL_SPACING + 70, this.rng)
+          : id === 'camo_tower' ? m.findBuildSpot(p.index, id, m.get(p.capitolId) || p.home, 14, 27, this.rng)
+            : m.findBuildSpot(p.index, id, p.home, 16, 75, this.rng);
         if (!spot) continue;
         const r = m.orderBuild(b.id, id, spot.x, spot.z);
         if (r.ok) { mine.push(r.site); break; }

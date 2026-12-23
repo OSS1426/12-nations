@@ -92,6 +92,10 @@ export const api = {
   setApproval(code, approve) { return this.call('setApproval', { code, approve }).then((d) => d.lobby); },
   startLobby(code) { return this.call('startLobby', { code }).then((d) => d.lobby); },
   leaveLobby(code) { return this.call('leaveLobby', { code }); },
+
+  // Leaderboards: a win, and the best 12 of a mode
+  submitScore(result) { return this.call('submitScore', result); },
+  leaderboard(query) { return this.call('leaderboard', query); },
 };
 
 export function isInviteCode(s) {

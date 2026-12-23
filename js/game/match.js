@@ -7,7 +7,7 @@
 
 import * as THREE from 'three';
 import { UNITS, PROJECTILES, weaponsOf, abilitiesOf } from '../data/units.js';
-import { BUILDINGS, STARTING_BUILDINGS, RESEARCH, researchCost, researchTime, MAX_BUILDINGS, MAX_POPULATION, MAX_CAPITOLS, CAPITOL_SPACING, MINES, GAS } from '../data/buildings.js';
+import { BUILDINGS, STARTING_BUILDINGS, RESEARCH, researchCost, researchTime, MAX_BUILDINGS, MAX_POPULATION, MAX_CAPITOLS, CAPITOL_SPACING, MINES, GAS, CAMO } from '../data/buildings.js';
 import { NATION_BY_ID, nationProfile } from '../data/nations.js';
 import { World, WORLD_SIZE, GRID, applyFogOfWar } from './world.js';
 import { getUnitModel, getBuildingModel, makeProjectileModel, makeParachute, makeRubble } from './models.js';
@@ -48,6 +48,32 @@ export const hackable = (e) => e.kind === 'building' && (e.def.power > 0 || !!e.
 
 let nextId = 1;
 const dist2 = (a, b) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
+
+// Convex hull of points (monotone chain), counter-clockwise.
+export function convexHull(pts) {
+  const p = pts.map((q) => ({ x: q.x, z: q.z })).sort((a, b) => a.x - b.x || a.z - b.z);
+  if (p.length < 3) return p;
+  const cross = (o, a, b) => (a.x - o.x) * (b.z - o.z) - (a.z - o.z) * (b.x - o.x);
+  const lo = [], hi = [];
+  for (const q of p) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (hi.length >= 2 && cross(hi[hi.length - 2], hi[hi.length - 1], q) <= 0) hi.pop(); hi.push(q); }
+  return lo.slice(0, -1).concat(hi.slice(0, -1));
+}
+
+// The hull pushed out by `d` from its centre (so the towers stand inside it).
+function grow(poly, d) {
+  const cx = poly.reduce((a, q) => a + q.x, 0) / poly.length, cz = poly.reduce((a, q) => a + q.z, 0) / poly.length;
+  return poly.map((q) => { const l = Math.hypot(q.x - cx, q.z - cz) || 1; return { x: q.x + ((q.x - cx) / l) * d, z: q.z + ((q.z - cz) / l) * d }; });
+}
+
+export function inPolygon(poly, x, z) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.z > z) !== (b.z > z) && x < ((b.x - a.x) * (z - a.z)) / (b.z - a.z) + a.x) inside = !inside;
+  }
+  return inside;
+}
 
 // A smooth curve (Catmull-Rom) through the points the player tapped.
 export function smoothCourse(pts) {
@@ -102,6 +128,20 @@ export const MOVE_ORDERS = new Set(['move', 'amove', 'patrol', 'attack', 'unload
 export const STRIKE_ABILITIES = ['ballistic', 'slbm', 'bm_salvo', 'cruise', 'tomahawk', 'hpm', 'mirv', 'torpedo', 'nuclear', 'hbomb'];
 // Strike abilities Full Attack never fires on its own: the expensive and the nuclear ones.
 const NOT_BASIC = new Set(['hpm', 'mirv', 'nuclear', 'hbomb']);
+// The camouflage field as its owner sees it: a shimmering curtain along its edge.
+const camoMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  uniforms: { time: { value: 0 }, color: { value: new THREE.Color('#5ff2cf') }, alpha: { value: 0.55 } },
+  vertexShader: `attribute float h; varying float vH; varying vec3 vP;
+    void main() { vH = h; vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform float time; uniform vec3 color; uniform float alpha; varying float vH; varying vec3 vP;
+    void main() {
+      float band = 0.5 + 0.5 * sin(vH * 9.0 - time * 3.0 + (vP.x + vP.z) * 0.15);
+      float hex = 0.5 + 0.5 * sin((vP.x - vP.z) * 0.9 + time * 1.3) * sin(vH * 14.0);
+      float a = alpha * (1.0 - vH) * (0.35 + 0.45 * band + 0.2 * hex) + alpha * 0.6 * smoothstep(0.08, 0.0, vH);
+      gl_FragColor = vec4(color * (1.0 + 0.4 * band), a);
+    }`,
+});
 const mineGeo = new THREE.SphereGeometry(1.2, 8, 6);
 const mineOwnMat = new THREE.MeshBasicMaterial({ color: '#ff2a1a', transparent: true, opacity: 0.2, depthWrite: false });
 const mineSeenMat = new THREE.MeshBasicMaterial({ color: '#ffd43b', transparent: true, opacity: 0.85, depthWrite: false });
@@ -189,8 +229,9 @@ export class Match extends EventTarget {
       mods: { build: 1, speed: 1, accuracy: 0.85, heal: 1, eff: 1, produce: 1 },
       upgrades: Object.fromEntries(Object.keys(RESEARCH).map((k) => [k, 0])),
       sensors: [], detected: new Set(), known: new Map(), weariness: 0, outrage: 0,
-      stats: { built: 0, lost: 0, kills: 0, launched: 0, gas: 0 }, noteCd: {},
+      stats: { built: 0, lost: 0, unitsLost: 0, kills: 0, launched: 0, gas: 0 }, noteCd: {},
       gasFound: new Set(), gas: 0, rigs: 0, headless: false, fightOn: false,
+      camo: null, camoGen: 0, // camouflage field { poly, on, gen } and backup generator end time
     };
   }
 
@@ -263,6 +304,11 @@ export class Match extends EventTarget {
     if (this.world.ownerAt(x, z) !== owner) return { ok: false, reason: 'Only inside your own territory' };
     if (def.coastal && !this.world.isCoastal(x, z, r)) return { ok: false, reason: 'Must touch the sea' };
     if (this.buildingCount(owner) >= MAX_BUILDINGS) return { ok: false, reason: `Limit reached: ${MAX_BUILDINGS} buildings per nation` };
+    if (def.camo) {
+      const towers = this.camoTowers(owner, true);
+      if (towers.length >= CAMO.max) return { ok: false, reason: `Up to ${CAMO.max} camouflage towers per nation` };
+      if (towers.some((t) => Math.hypot(t.x - x, t.z - z) > CAMO.span)) return { ok: false, reason: `Camouflage towers must stand within ${CAMO.span} of each other` };
+    }
     if (defId === 'capitol') {
       const caps = this.capitols(owner, true);
       if (caps.length >= MAX_CAPITOLS) return { ok: false, reason: `Up to ${MAX_CAPITOLS} capitols per nation` };
@@ -274,6 +320,13 @@ export class Match extends EventTarget {
     }
     for (const rb of this.rubble) if (Math.hypot(rb.x - x, rb.z - z) < r + rb.r + 1) return { ok: false, reason: 'Clear the rubble first' };
     return { ok: true };
+  }
+
+  // A nation's camouflage towers (with sites still being built, if `sites`).
+  camoTowers(owner, sites = false) {
+    const out = [];
+    for (const e of this.entities.values()) if (e.owner === owner && e.def.camo && !e.dead && (sites || e.constructed)) out.push(e);
+    return out;
   }
 
   // A nation's capitols (with sites still being built, if `sites`).
@@ -899,6 +952,8 @@ export class Match extends EventTarget {
       }
     }
     if (ab.id === 'unload' && !e.cargo.length) return { ok: false, reason: 'No troops on board' };
+    if (ab.id === 'generator' && this.camoTowers(e.owner).length < CAMO.min) return { ok: false, reason: `Needs at least ${CAMO.min} camouflage towers` };
+    if (ab.id === 'generator' && p.camoGen > this.time) return { ok: false, reason: 'The backup generator is already running' };
     if (ab.id === 'hack' && p.hack) return { ok: false, reason: 'Answer the open hack question first' };
     if (ab.id === 'hack' && !this.players.some((q) => q.alive && q !== p)) return { ok: false, reason: 'No rival to hack' };
     this.pay(p, cost);
@@ -991,6 +1046,7 @@ export class Match extends EventTarget {
         return { ok: true };
       }
       case 'hack': return this._startHack(p);
+      case 'generator': this._startGenerator(p, false); return { ok: true };
       case 'hbomb':
         // the bomber flies over the target and drops the bomb (see _move)
         e.order = { type: 'hbomb', x: point.x, z: point.z };
@@ -1022,11 +1078,11 @@ export class Match extends EventTarget {
   // ---- sea mines: the corvette sails the course and drops a mine every
   // MINES.spacing (half a cargo ship's width), paying $200 for each.
   _planMines(e, ab, pts) {
-    if (pts.length < 2) return { ok: false, reason: 'Draw a course: tap at least two points on the sea' };
+    if (pts.length < 2) return { ok: false, reason: 'Set a course: tap a start point and an end point on the sea' };
     const out = resample(smoothCourse(pts), MINES.spacing)
       .filter((q) => this.world.isSea(q.x, q.z) && this.world.inBounds(q.x, q.z))
       .map((q) => ({ x: Math.round(q.x * 10) / 10, z: Math.round(q.z * 10) / 10 }));
-    if (!out.length) return { ok: false, reason: 'Draw the course on open sea' };
+    if (!out.length) return { ok: false, reason: 'Set the course on open sea' };
     const own = this.mines.filter((m) => m.owner === e.owner).length;
     const room = MINES.max - own;
     if (room <= 0) return { ok: false, reason: `Mine limit reached (${MINES.max})` };
@@ -1697,6 +1753,7 @@ export class Match extends EventTarget {
     if (by != null && this.players[by] && by !== e.owner) this.players[by].stats.kills++;
     const owner = this.players[e.owner];
     owner.stats.lost++;
+    if (e.kind === 'unit') owner.stats.unitsLost = (owner.stats.unitsLost || 0) + 1;
     owner.weariness += e.kind === 'building' ? 4 : 1.5;
     if (e.def.homes && e.constructed) {
       owner.frustration = Math.min(100, owner.frustration + (e.def.housing >= 100 ? 30 : 10));
@@ -2635,7 +2692,59 @@ export class Match extends EventTarget {
   }
 
   // ------------------------------------------------------- sensing
+  // ---- camouflage fields: the shape 3+ towers make hides what stands inside
+  _startGenerator(p, auto) {
+    p.camoGen = this.time + CAMO.genTime;
+    for (const t of this.camoTowers(p.index)) { const g = this.abilityFor(t, 'generator'); if (g) g.cd = g.cooldown || 0; }
+    this._notify(p.index, auto ? `Power lost: the backup generator keeps the camouflage up for ${CAMO.genTime} s` : `Backup generator on: camouflage up for ${CAMO.genTime} s without power`, auto ? 'warn' : 'good', 'camo-gen');
+  }
+
+  _updateCamo() {
+    for (const p of this.players) {
+      if (this.role !== 'client') {
+        const towers = p.alive ? this.camoTowers(p.index) : [];
+        if (towers.length < CAMO.min) {
+          if (p.camo?.on) this._notify(p.index, `Camouflage down: it needs ${CAMO.min} towers`, 'warn', 'camo-off');
+          p.camo = null;
+        } else {
+          const powered = !(p.hackedUntil > this.time) && (p.power?.ratio ?? 1) >= CAMO.minPower;
+          if (!powered && !(p.camoGen > this.time)) {
+            // the backup generator starts by itself when it is ready and there is oil for it
+            const t = towers.find((x) => { const g = this.abilityFor(x, 'generator'); return g && g.cd <= 0; });
+            const g = t && this.abilityFor(t, 'generator');
+            if (g && this.canAfford(p, g.cost)) { this.pay(p, g.cost); this._startGenerator(p, true); }
+          }
+          const gen = p.camoGen > this.time;
+          const on = powered || gen;
+          const key = towers.map((t) => `${t.id}:${Math.round(t.x)}:${Math.round(t.z)}`).join('|');
+          const poly = p.camo?.key === key ? p.camo.poly : grow(convexHull(towers), CAMO.margin);
+          if (on && !p.camo?.on) this._notify(p.index, gen && !powered ? 'Camouflage up on the backup generator' : 'Camouflage up: the enemy cannot see inside the field', 'good', 'camo-on');
+          if (!on && p.camo?.on) this._notify(p.index, 'Camouflage down: no electricity. Build power plants or use the backup generator', 'warn', 'camo-off');
+          p.camo = { key, poly, on, gen };
+        }
+      }
+      // what the field hides: every unit inside, the towers, and up to 10 buildings nearest its centre
+      const c = p.camo;
+      const mine = [];
+      for (const e of this.entities.values()) if (e.owner === p.index) mine.push(e);
+      if (!c || !c.on || !c.poly?.length) { for (const e of mine) e.camo = false; continue; }
+      const cx = c.poly.reduce((a, q) => a + q.x, 0) / c.poly.length, cz = c.poly.reduce((a, q) => a + q.z, 0) / c.poly.length;
+      const inside = [];
+      for (const e of mine) {
+        e.camo = false;
+        if (e.carrier || !inPolygon(c.poly, e.x, e.z)) continue;
+        if (e.kind === 'unit' || e.def.camo) e.camo = true;
+        else inside.push(e);
+      }
+      inside.sort((a, b) => ((a.x - cx) ** 2 + (a.z - cz) ** 2) - ((b.x - cx) ** 2 + (b.z - cz) ** 2) || a.id - b.id);
+      for (let i = 0; i < Math.min(CAMO.buildings, inside.length); i++) inside[i].camo = true;
+      c.hidden = Math.min(CAMO.buildings, inside.length);
+      c.over = Math.max(0, inside.length - CAMO.buildings);
+    }
+  }
+
   _updateSensors() {
+    this._updateCamo();
     for (const p of this.players) {
       if (!p.alive) { p.sensors = []; continue; }
       if (this.role === 'client' && p !== this.local) continue;
@@ -2661,7 +2770,10 @@ export class Match extends EventTarget {
       p.detected.clear();
       for (const e of this.entities.values()) {
         if (e.owner === p.index || e.carrier) continue;
-        if (this._detects(p, e)) {
+        const seen = this._detects(p, e);
+        // a camouflage field blinds the enemy: buildings inside drop off their maps
+        if (!seen && e.camo && e.kind === 'building' && p.known.has(e.id)) p.known.delete(e.id);
+        if (seen) {
           p.detected.add(e.id);
           if (e.kind === 'building' && !p.known.has(e.id)) {
             p.known.set(e.id, { x: e.x, z: e.z, defId: e.defId, owner: e.owner });
@@ -2675,6 +2787,11 @@ export class Match extends EventTarget {
   }
 
   _detects(p, e) {
+    if (e.camo) {
+      // inside a camouflage field only eyes right next to it see anything
+      for (const s of p.sensors) if ((s.x - e.x) ** 2 + (s.z - e.z) ** 2 < CAMO.close ** 2) return true;
+      return false;
+    }
     if (e.kind === 'building' && e.hidden) {
       for (const s of p.sensors) if ((s.x - e.x) ** 2 + (s.z - e.z) ** 2 < (s.scout ? 28 : 12) ** 2) return true;
       return false;
@@ -2924,6 +3041,44 @@ export class Match extends EventTarget {
       } else if (pr.blip) { this.root.remove(pr.blip); pr.blip = null; }
     }
     this._seaVisuals(dt, reveal);
+    this._camoVisuals();
+  }
+
+  _camoVisuals() {
+    const c = this.local.alive || this.local.fightOn ? this.local.camo : null;
+    const key = c ? c.poly.map((q) => `${Math.round(q.x)},${Math.round(q.z)}`).join(';') : '';
+    if (key !== this.camoKey) {
+      this.camoKey = key;
+      if (this.camoMesh) { this.root.remove(this.camoMesh); this.camoMesh.geometry.dispose(); this.camoMesh = null; }
+      if (c && c.poly.length >= 3) {
+        const pos = [], hs = [], idx = [];
+        const H = 9;
+        for (let i = 0; i < c.poly.length; i++) {
+          const a = c.poly[i], b = c.poly[(i + 1) % c.poly.length];
+          const n = Math.max(2, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 3));
+          for (let k = 0; k <= n; k++) {
+            const x = a.x + ((b.x - a.x) * k) / n, z = a.z + ((b.z - a.z) * k) / n;
+            const y = Math.max(0, this.world.height(x, z));
+            const v = pos.length / 3;
+            pos.push(x, y - 0.5, z, x, y + H, z);
+            hs.push(0, 1);
+            if (k < n) idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2);
+          }
+        }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        g.setAttribute('h', new THREE.Float32BufferAttribute(hs, 1));
+        g.setIndex(idx);
+        this.camoMesh = new THREE.Mesh(g, camoMat);
+        this.camoMesh.frustumCulled = false;
+        this.camoMesh.renderOrder = 5;
+        this.root.add(this.camoMesh);
+      }
+    }
+    if (!this.camoMesh) return;
+    camoMat.uniforms.time.value = this.time;
+    camoMat.uniforms.color.value.set(!c.on ? '#9aa3ab' : c.gen ? '#ffc04d' : '#5ff2cf');
+    camoMat.uniforms.alpha.value = c.on ? 0.5 : 0.18;
   }
 
   // Mines (ours as faint red flashes, enemy mines our sweepers found in
@@ -2988,6 +3143,14 @@ export class Match extends EventTarget {
   _notifyAll(text, kind) {
     this.dispatchEvent(new CustomEvent('notify', { detail: { text, kind } }));
     if (this.role === 'host') for (const p of this.players) if (p !== this.local && !p.ai) this.outbox?.(p.index, { text, kind });
+  }
+
+  // Graphics quality changed: ground markers stand in for real shadows when those are off.
+  applyQuality() {
+    this.world.setQuality?.();
+    for (const e of this.entities.values()) {
+      if (e.kind === 'unit' && e.shadow) e.shadow.visible = e.domain === 'air' || !QUALITY.shadows;
+    }
   }
 
   dispose() {

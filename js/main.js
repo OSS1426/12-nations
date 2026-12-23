@@ -13,6 +13,8 @@ import { World } from './game/world.js';
 import { Tutorial } from './game/tutorial.js';
 import { Intro } from './game/intro.js';
 import { setupScene } from './game/scene.js';
+import { Picture, LEVEL_NAMES } from './game/gfx.js';
+import { setModelLook } from './game/models.js';
 import { Sound } from './audio/sound.js';
 import { NetLink } from './net/link.js';
 import { HostSync, ClientSync } from './net/sync.js';
@@ -20,6 +22,7 @@ import { NATIONS, nationProfile } from './data/nations.js';
 import { api } from './net/api.js';
 import { saveKey, readSave, writeSave, clearSave, serialize } from './game/save.js';
 import { listSlots, saveSlot } from './game/slots.js';
+import { recordWin } from './game/scores.js';
 import { initLang } from './i18n.js';
 
 const canvas = document.getElementById('scene');
@@ -28,10 +31,17 @@ const overlay = document.getElementById('overlay');
 const mobile = matchMedia('(pointer: coarse)').matches;
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !mobile, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobile ? 1.5 : 2));
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, 1, 1, 3200);
 const look = setupScene(renderer, scene);
+// Graphics quality (Auto, Low, Medium, High, Ultra) and the effect chain.
+const picture = new Picture(renderer, scene, camera, look);
+picture.onChange = (p) => {
+  setModelLook(p.standard, scene);
+  app.match?.applyQuality();
+  app.preview?.world?.setQuality?.();
+};
+picture.onDrop = (level) => app.hud?.toast({ text: `Graphics set to ${LEVEL_NAMES[level]} to keep the game smooth. Change it in the menu.`, kind: 'info' });
 
 const sound = new Sound();
 const unlock = () => sound.unlock();
@@ -92,7 +102,7 @@ setInterval(idleCheck, 60000);
 
 const app = { menus: null, preview: null, match: null, rig: null, ctrl: null, hud: null, planner: null, ais: [], last: null, link: null, sync: null, tutorial: null, intro: null };
 window.__game = app; // handy for debugging from the console
-app.three = { renderer, scene, camera, look };
+app.three = { renderer, scene, camera, look, picture };
 
 // The battle HUD is laid out for a 1180 x 700 screen and scaled to fit the
 // device: on a phone in landscape it ends up at about half size.
@@ -103,6 +113,7 @@ function fitUi(w, h) {
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
+  picture.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   fitUi(w, h);
@@ -123,7 +134,7 @@ function showMenu(state = {}) {
     scene.add(root);
     app.preview = { root, world, angle: 0 };
   }
-  app.menus = new Menus(uiRoot, { onStart: startMatch, onIntro: playIntro, onResume: resumeSaved, onExit: leaveSite, sound, state, saved: savedGame() });
+  app.menus = new Menus(uiRoot, { onStart: startMatch, onIntro: playIntro, onResume: resumeSaved, onExit: leaveSite, sound, picture, state, saved: savedGame() });
 }
 
 // ------------------------------------------------------------------ checkpoints
@@ -206,7 +217,7 @@ function startMatch(opts) {
   app.planner = new Planner(match);
   app.ctrl = new Controller({ match, rig: app.rig, camera, dom: canvas, planner: app.planner });
   if (kind === 'tutorial') app.tutorial = new Tutorial({ match, ctrl: app.ctrl, rig: app.rig });
-  app.hud = new HUD({ root: uiRoot, overlay, match, ctrl: app.ctrl, rig: app.rig, planner: app.planner, camera, onQuit: quit, onRematch: rematch, onSave: kind === 'solo' ? saveNow : null, saves: kind === 'solo' ? slotSaves : null, onExitYes: leaveSite, sound, tutorial: app.tutorial });
+  app.hud = new HUD({ root: uiRoot, overlay, match, ctrl: app.ctrl, rig: app.rig, planner: app.planner, camera, onQuit: quit, onRematch: rematch, onSave: kind === 'solo' ? saveNow : null, saves: kind === 'solo' ? slotSaves : null, onExitYes: leaveSite, sound, tutorial: app.tutorial, picture });
   app.tutorial?.attach(app.hud);
   const aiState = (i) => opts.restore?.ais?.find((a) => a.index === i)?.state || null;
   app.ais = match.players.filter((p) => p.ai).map((p) => new AIController(match, p.index, { passive: kind === 'tutorial', level: opts.level || 'easy', state: aiState(p.index) }));
@@ -219,6 +230,15 @@ function startMatch(opts) {
   }
   hookSounds(match, app.ctrl);
   sound.setMood('battle');
+  // a win goes on the leaderboard: the time it took and the units lost
+  if (kind === 'solo' || kind === 'rivals') {
+    match.addEventListener('end', (e) => {
+      if (!e.detail.localWon) return;
+      const p = match.local;
+      recordWin({ mode: kind, power: opts.power || 'equal', level: kind === 'solo' ? opts.level || 'easy' : '', nationId: p.nation.id, time: match.time, lost: p.stats.unitsLost || 0, code: opts.rivals?.code || '' })
+        .then((r) => { if (r?.recorded && app.match === match) match.dispatchEvent(new CustomEvent('notify', { detail: { text: `Your win is on the ${kind === 'solo' ? 'Solo' : 'Rivals'} leaderboard`, kind: 'good' } })); });
+    });
+  }
 
   if (kind === 'rivals') {
     const r = opts.rivals;
@@ -339,7 +359,8 @@ function appBack() {
 // page to go back to and the browser won't close the tab, say it's safe to.
 function leaveSite() {
   saveNow();
-  if (app.match) { endMatch(); showMenu(); }
+  // stop the battle; the menu is only built if the page stays (see below)
+  if (app.match) endMatch();
   nav.leaving = true;
   let gone = false;
   const off = () => { gone = true; };
@@ -399,7 +420,7 @@ function frame() {
   }
   look.update(dt, camera);
   if (app.match) app.match.world.update?.(dt);
-  renderer.render(scene, camera);
+  picture.render(dt, { battle: !!app.match && !app.match.paused && !app.match.over });
   requestAnimationFrame(frame);
 }
 

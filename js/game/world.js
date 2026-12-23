@@ -5,6 +5,8 @@
 import * as THREE from 'three';
 import { makeNoise, makeRng } from '../util/rng.js';
 import { mergeGeometries } from '../lib/BufferGeometryUtils.js';
+import { GFX } from './gfx.js';
+import { SKY, withCloudShade } from './scene.js';
 
 export const WORLD_SIZE = 640;
 export const GRID = 128; // path-finding / fog grid
@@ -448,7 +450,7 @@ export class World {
   }
 
   // Trees and rocks, placed by biome; buildings clear the spot they stand on.
-  decorate(root, { density = matchMedia('(pointer: coarse)').matches ? 0.55 : 1 } = {}) {
+  decorate(root, { density = GFX.p.decor } = {}) {
     const rng = makeRng(`decor:${this.seed}`);
     const kinds = { conifer: [], broad: [], palm: [], rock: [] };
     const tries = Math.floor(16000 * density);
@@ -484,6 +486,8 @@ export class World {
       if (!count) return;
       for (const [g, color, jitter] of parts) {
         const material = new THREE.MeshLambertMaterial({ color: '#ffffff' });
+        material.onBeforeCompile = (shader) => withCloudShade(shader);
+        material.customProgramCacheKey = () => 'decor-v1';
         this.decorMaterials.push(material);
         const mesh = new THREE.InstancedMesh(g, material, count);
         mesh.castShadow = true;
@@ -529,6 +533,12 @@ export class World {
 
   update(dt) {
     if (this.waterMaterial?.userData.time) this.waterMaterial.userData.time.value += dt;
+  }
+
+  // Graphics quality changed: terrain and water rebuild with more or less detail.
+  setQuality() {
+    if (this.terrainMaterial) this.terrainMaterial.needsUpdate = true;
+    if (this.waterMaterial) this.waterMaterial.needsUpdate = true;
   }
 
   dispose() {
@@ -642,16 +652,20 @@ const NOISE_GLSL = `
   float tFbm(vec2 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { v += a * tNoise(p); p = p * 2.03 + 17.1; a *= 0.5; } return v; }
 `;
 
-// Terrain: vertex colours from the biomes, with patchy ground, rock on steep
-// slopes, wet sand at the waterline and fine bumps, all computed per pixel.
+// Terrain: vertex colours from the biomes, with patchy ground, dry and lush
+// patches, layered rock on steep slopes, soft snow, wet sand at the waterline,
+// light ripples (caustics) on the shallow sea floor, fine bumps and the
+// shadows of passing clouds, all computed per pixel. Low quality skips the
+// bumps.
 function terrainMaterial() {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0, envMapIntensity: 0.5 });
   material.onBeforeCompile = (shader) => {
+    const detail = GFX.p.water > 1; // bump detail costs three noise sums a pixel: High and Ultra only
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vTerrWorld;\nvarying vec3 vTerrN;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTerrWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvTerrN = normalize(mat3(modelMatrix) * objectNormal);');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vTerrWorld;\nvarying vec3 vTerrN;\n${NOISE_GLSL}`)
+      .replace('#include <common>', `#include <common>\n${detail ? '#define TERRAIN_DETAIL 1' : ''}\nvarying vec3 vTerrWorld;\nvarying vec3 vTerrN;\n${NOISE_GLSL}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         {
           float h = vTerrWorld.y;
@@ -660,22 +674,38 @@ function terrainMaterial() {
           float n1 = tFbm(p * 0.045);
           float n2 = tNoise(p * 0.55);
           float n3 = tNoise(p * 3.1);
+          float m1 = texture2D(uCloudTex, p * 0.0033 + vec2(0.5, 0.21)).r;
+          float m2 = texture2D(uCloudTex, p * 0.017 + vec2(0.13, 0.77)).r;
           vec3 col = diffuseColor.rgb;
           if (h > 0.0) {
             col *= 0.8 + 0.4 * n1;
+            // dry and lush patches
+            col *= mix(vec3(1.1, 1.03, 0.82), vec3(0.86, 1.0, 0.9), smoothstep(0.3, 0.7, m1));
+            col *= 0.9 + 0.2 * m2;
             col = mix(col, col * vec3(1.12, 1.03, 0.82), smoothstep(0.55, 0.8, tNoise(p * 0.11 + 3.0)) * 0.55);
             vec3 rock = mix(vec3(0.085, 0.075, 0.065), vec3(0.2, 0.18, 0.155), n2) * (0.8 + 0.4 * n3);
+            rock *= 0.84 + 0.16 * sin(h * 2.3 + n2 * 2.5 + m2 * 4.0);
             float snowy = smoothstep(0.45, 0.7, dot(col, vec3(0.3, 0.5, 0.2)));
             float rk = max(smoothstep(0.16, 0.36, slope + (n2 - 0.5) * 0.16), snowy * smoothstep(0.07, 0.2, slope + (n2 - 0.5) * 0.1)) * smoothstep(1.4, 2.4, h);
+            col = mix(col, col * vec3(0.8, 0.84, 0.9), snowy * (1.0 - rk));
+            col = mix(col, mix(rock, col, 0.35), snowy * (1.0 - smoothstep(0.32, 0.6, m2 + n2 * 0.3)) * 0.6);
             col = mix(col, rock, rk);
+            col = mix(vec3(dot(col, vec3(0.3, 0.59, 0.11))), col, 0.88);
             col = mix(col, col * 0.62, (1.0 - smoothstep(0.0, 1.1, h)) * 0.7);
           } else {
             col *= 0.75 + 0.35 * n2;
+            // sunlight rippling on the shallow sea floor
+            float t = uAtmosT;
+            float c1 = texture2D(uCloudTex, p * 0.045 + vec2(t * 0.011, t * 0.007)).r;
+            float c2 = texture2D(uCloudTex, p * 0.052 - vec2(t * 0.009, -t * 0.012)).r;
+            float caust = 1.0 - smoothstep(0.0, 0.07, abs(c1 - c2));
+            col += vec3(0.55, 0.75, 0.7) * caust * 0.22 * smoothstep(-7.0, -0.6, h) * (1.0 - smoothstep(-0.6, 0.0, h)) * cloudShade(vTerrWorld);
           }
           col *= 0.95 + 0.1 * n3;
           diffuseColor.rgb = col;
         }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        #ifdef TERRAIN_DETAIL
         {
           vec2 p = vTerrWorld.xz * 0.26;
           float e = 0.12;
@@ -684,43 +714,58 @@ function terrainMaterial() {
           float amp = 0.32 * smoothstep(-0.5, 1.5, vTerrWorld.y);
           vec3 nW = normalize(normalize(vTerrN) - vec3(g.x, 0.0, g.y) * amp);
           normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
-        }`);
+        }
+        #endif`);
+    withCloudShade(shader, 'vTerrWorld');
   };
-  material.customProgramCacheKey = () => 'terrain-v3';
+  material.customProgramCacheKey = () => `terrain-v4-${GFX.p.water > 1 ? 1 : 0}`;
   return material;
 }
 
 // Water: deep blue offshore, turquoise in the shallows, waves that move,
-// sky reflections and surf along the shore.
+// sky reflections, glittering sun, whitecaps out at sea, lacy surf along the
+// shore and the shadows of passing clouds. Low quality skips the fine detail.
 function waterMaterial(heightTex) {
-  const material = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.12, metalness: 0.02, transparent: true, envMapIntensity: 1.0 });
+  const material = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.1, metalness: 0.02, transparent: true, envMapIntensity: 1.1 });
   const time = { value: 0 };
   material.userData.time = time;
   material.onBeforeCompile = (shader) => {
+    const detail = GFX.p.water;
     shader.uniforms.uTime = time;
     shader.uniforms.uHeight = { value: heightTex };
+    shader.uniforms.uSunDir = { value: SKY.sunDir };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vWaterWorld;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWaterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vWaterWorld;\nuniform float uTime;\nuniform sampler2D uHeight;\n${NOISE_GLSL}`)
+      .replace('#include <common>', `#include <common>\n#define WATER_DETAIL ${detail}\nvarying vec3 vWaterWorld;\nuniform float uTime;\nuniform sampler2D uHeight;\nuniform vec3 uSunDir;\nvec3 gWaterN = vec3(0.0, 1.0, 0.0);\n${NOISE_GLSL}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec2 wUv = (vWaterWorld.xz + ${HALF.toFixed(1)}) / ${WORLD_SIZE.toFixed(1)};
         float inside = step(0.0, wUv.x) * step(wUv.x, 1.0) * step(0.0, wUv.y) * step(wUv.y, 1.0);
         float floorH = mix(-24.0, texture2D(uHeight, clamp(wUv, 0.0, 1.0)).r * 64.0 - 24.0, inside);
         float depth = max(0.0, -floorH);
         float shallow = 1.0 - smoothstep(0.0, 9.0, depth);
-        vec3 deep = vec3(0.015, 0.11, 0.2);
+        vec3 deep = vec3(0.012, 0.095, 0.19);
         vec3 mid = vec3(0.03, 0.27, 0.36);
-        vec3 lagoon = vec3(0.12, 0.55, 0.55);
+        vec3 lagoon = vec3(0.12, 0.56, 0.55);
         vec3 wcol = mix(deep, mid, smoothstep(0.0, 0.7, shallow));
         wcol = mix(wcol, lagoon, smoothstep(0.55, 1.0, shallow));
         float fn = tNoise(vWaterWorld.xz * 0.35 + vec2(uTime * 0.6, uTime * 0.25));
         float band = sin(depth * 5.5 - uTime * 2.2 + fn * 5.0) * 0.5 + 0.5;
         float surf = (1.0 - smoothstep(0.0, 1.4, depth)) * (0.45 + 0.55 * band) * step(0.02, depth + 0.02);
+        float foam = 0.0;
+        float near = 1.0 - smoothstep(140.0, 380.0, length(cameraPosition - vWaterWorld));
+        #if WATER_DETAIL > 0
+          // lacy surf and whitecaps out at sea
+          float lace = texture2D(uCloudTex, vWaterWorld.xz * 0.06 + vec2(uTime * 0.012, -uTime * 0.008)).r;
+          surf *= smoothstep(0.25, 0.6, lace + band * 0.25);
+          float caps = smoothstep(0.72, 0.86, texture2D(uCloudTex, vWaterWorld.xz * 0.009 + vec2(uTime * 0.0045, -uTime * 0.003)).r);
+          float broken = mix(0.35, smoothstep(0.55, 0.8, tNoise(vWaterWorld.xz * 0.3 + vec2(uTime * 0.5, uTime * 0.3))), near);
+          foam = caps * broken * (1.0 - shallow) * mix(0.18, 0.4, near);
+        #endif
         wcol *= 0.92 + 0.16 * tFbm(vWaterWorld.xz * 0.02 + vec2(uTime * 0.01, 0.0));
-        diffuseColor.rgb = mix(wcol, vec3(0.95, 0.97, 1.0), clamp(surf * 0.85, 0.0, 1.0));
-        diffuseColor.a = mix(0.93, 0.5, shallow) + surf * 0.4;`)
+        diffuseColor.rgb = mix(wcol, vec3(0.95, 0.97, 1.0), clamp(surf * 0.85 + foam, 0.0, 1.0));
+        diffuseColor.a = mix(0.93, 0.5, shallow) + surf * 0.4 + foam;`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         {
           // a few travelling swells plus fine ripples
@@ -732,14 +777,34 @@ function waterMaterial(heightTex) {
           g += d2 * cos(dot(d2, p) * 0.23 - t * 1.4) * 0.23 * 0.16;
           g += d3 * cos(dot(d3, p) * 0.41 - t * 1.9) * 0.41 * 0.08;
           g += d4 * cos(dot(d4, p) * 0.67 - t * 2.5) * 0.67 * 0.05;
-          float e = 0.3;
-          vec2 q = p * 0.55 + vec2(t * 0.35, -t * 0.22);
-          float a0 = tNoise(q);
-          g += vec2(tNoise(q + vec2(e, 0.0)) - a0, tNoise(q + vec2(0.0, e)) - a0) / e * 0.06;
-          vec3 nW = normalize(vec3(-g.x, 1.0, -g.y));
+          float nearW = 1.0 - smoothstep(140.0, 380.0, length(cameraPosition - vWaterWorld));
+          #if WATER_DETAIL > 0
+            float e = 0.3;
+            vec2 q = p * 0.55 + vec2(t * 0.35, -t * 0.22);
+            float a0 = tNoise(q);
+            g += vec2(tNoise(q + vec2(e, 0.0)) - a0, tNoise(q + vec2(0.0, e)) - a0) / e * 0.06 * (0.35 + 0.65 * nearW);
+          #endif
+          #if WATER_DETAIL > 1
+            vec2 q2 = p * 1.7 + vec2(-t * 0.6, t * 0.45);
+            float b0 = tNoise(q2);
+            g += vec2(tNoise(q2 + vec2(0.2, 0.0)) - b0, tNoise(q2 + vec2(0.0, 0.2)) - b0) / 0.2 * 0.025 * nearW;
+          #endif
+            vec3 nW = normalize(vec3(-g.x, 1.0, -g.y));
+          gWaterN = nW;
           normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
-        }`);
+        }`)
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        #if WATER_DETAIL > 0
+        {
+          // glitter where the sun's reflection meets the ripples
+          vec3 V = normalize(cameraPosition - vWaterWorld);
+          vec3 R = reflect(-V, gWaterN);
+          float sp = pow(max(dot(R, uSunDir), 0.0), mix(260.0, 900.0, near));
+          reflectedLight.directSpecular += vec3(1.0, 0.9, 0.72) * sp * mix(1.5, 6.0, near) * (1.0 - clamp(surf + foam, 0.0, 1.0));
+        }
+        #endif`);
+    withCloudShade(shader, 'vWaterWorld');
   };
-  material.customProgramCacheKey = () => 'water-v3';
+  material.customProgramCacheKey = () => `water-v4-${GFX.p.water}`;
   return material;
 }

@@ -6,9 +6,10 @@ import * as THREE from 'three';
 import { icon, esc, fmt } from './icons.js';
 import { STOCKS, INDICES, MARKET, TRADE_LOT, formatCost } from '../data/resources.js';
 import { UNITS } from '../data/units.js';
-import { BUILDINGS, BUILDABLE, RESEARCH, researchCost, researchTime, MAX_BUILDINGS, MAX_POPULATION, MAX_CAPITOLS, MINES, GAS } from '../data/buildings.js';
+import { BUILDINGS, BUILDABLE, RESEARCH, researchCost, researchTime, MAX_BUILDINGS, MAX_POPULATION, MAX_CAPITOLS, MINES, GAS, CAMO } from '../data/buildings.js';
 import { WORLD_SIZE, GRID } from '../game/world.js';
 import { hackable } from '../game/match.js';
+import { gfxPicker } from './graphics.js';
 
 const HALF = WORLD_SIZE / 2;
 const BUILD_GROUPS = ['Economy', 'Military', 'Defence', 'Strategic', 'Society'];
@@ -17,7 +18,7 @@ const GROUP_ICONS = { Economy: 'treasury', Military: 'army', Defence: 'abm_site'
 const SHORT = {
   power_plant: 'Power', farm_water: 'Farms', oil_derrick: 'Oil', mine: 'Mine', uranium_mine: 'U mine', enrichment: 'Enrich', house: 'House',
   complex: 'Complex', army_base: 'Army', factory: 'Factory', shipyard: 'Shipyard', airbase: 'Airbase', radar: 'Radar', sam_site: 'SAM',
-  abm_site: 'ABM', missile_base: 'Silo', hospital: 'Hospital', university: 'Univ.', stadium: 'Stadium', transit_hub: 'Transit',
+  abm_site: 'ABM', missile_base: 'Silo', camo_tower: 'Camo', hospital: 'Hospital', university: 'Univ.', stadium: 'Stadium', transit_hub: 'Transit',
   builder: 'Builder', soldiers: 'Soldiers', tank: 'Tank', aa_gun: 'AA', apc: 'APC', rocket_artillery: 'Rockets', repair_medic: 'Medic',
   missile_launcher: 'Launcher', carrier: 'Carrier', destroyer: 'Destroyer', submarine: 'Sub', ssbn: 'SSBN', supply_ship: 'Supply',
   corvette: 'Corvette', landing_ship: 'Landing', fighter: 'Fighter', helicopter: 'Heli', tanker: 'Tanker', aewc: 'AEW&C',
@@ -27,12 +28,12 @@ const SHORT = {
 const AB_ICON = {
   ballistic: 'ballistic', slbm: 'ballistic', bm_salvo: 'salvo', cruise: 'cruise', tomahawk: 'tomahawk', hpm: 'hpm', mirv: 'mirv', torpedo: 'torpedo',
   nuclear: 'nuke', dive: 'dive', slbm_refit: 'research', deploy: 'deploy', airdrop: 'deploy', unload: 'cargo', hack: 'hack', guns: 'guns',
-  mines: 'mines', hbomb: 'hbomb',
+  mines: 'mines', hbomb: 'hbomb', generator: 'generator',
 };
 const AB_SHORT = {
   ballistic: 'Ballistic', slbm: 'SLBM', bm_salvo: 'Salvo', cruise: 'Cruise', tomahawk: 'Tomahawk', hpm: 'HPM', mirv: 'MIRV', torpedo: 'Torpedo',
   nuclear: 'Nuke', dive: 'Dive', slbm_refit: 'Refit', deploy: 'Deploy', airdrop: 'Airdrop', unload: 'Unload', hack: 'Hack', guns: 'Guns',
-  mines: 'Mines', hbomb: 'H-bomb',
+  mines: 'Mines', hbomb: 'H-bomb', generator: 'Generator',
 };
 const fmtTime = (s) => (s >= 90 ? `${Math.floor(s / 60)}:${String(Math.ceil(s % 60) % 60).padStart(2, '0')}` : `${Math.ceil(s)}s`);
 const kfmt = (v) => (v >= 10000 ? `${Math.round(v / 1000)}k` : v >= 1000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${Math.round(v)}`);
@@ -41,8 +42,8 @@ const shortCost = (c = {}) => `${c.treasury ? `$${kfmt(c.treasury)}` : ''}${c.en
 const tmpV = new THREE.Vector3();
 
 export class HUD {
-  constructor({ root, overlay, match, ctrl, rig, planner, camera, onQuit, onRematch, onSave = null, saves = null, onExitYes = null, sound = null, tutorial = null }) {
-    Object.assign(this, { root, overlay, m: match, ctrl, rig, planner, camera, onQuit, onRematch, onSave, saves, onExitYes, sound, tutorial });
+  constructor({ root, overlay, match, ctrl, rig, planner, camera, onQuit, onRematch, onSave = null, saves = null, onExitYes = null, sound = null, tutorial = null, picture = null }) {
+    Object.assign(this, { root, overlay, m: match, ctrl, rig, planner, camera, onQuit, onRematch, onSave, saves, onExitYes, sound, tutorial, picture });
     this.panel = null;
     this.tags = new Map();
     this.t = 0;
@@ -314,6 +315,7 @@ export class HUD {
       case 'manual-ok': this.closeModal(); try { localStorage.setItem('12n-tutorial', '1'); } catch { /* storage unavailable */ } if (!m.multiplayer) m.paused = false; break;
       case 'sound': this.sound?.toggle(); this.pauseModal(); break;
       case 'music': this.sound?.toggleMusic(); this.pauseModal(); break;
+      case 'gfx': this.picture?.set(d.v); this.pauseModal(); break;
       case 'coach': this.tutorial?.act(d.v); break;
     }
   }
@@ -603,6 +605,12 @@ export class HUD {
     if (e.defId === 'gas_rig' && e.constructed) stats.push(`Gas ready ${Math.floor(e.gas || 0)}/${GAS.rigCap} loads`);
     if (e.defId === 'gas_ship') stats.push(e.load ? 'Carrying 1 load of gas' : 'Empty: sails to a rig with gas');
     if (d.abilities?.some((a) => a.course)) stats.push(`Mines laid ${this.m.mines.filter((mn) => mn.layer === e.id).length}`);
+    if (d.camo) {
+      const n = this.m.camoTowers(p.index).length, c = p.camo;
+      stats.push(`Towers ${n}/${CAMO.max}`);
+      stats.push(n < CAMO.min ? `Camouflage needs ${CAMO.min - n} more tower${CAMO.min - n > 1 ? 's' : ''}` : !c?.on ? 'Camouflage down: no power' : c.gen ? (p.camoGen > this.m.time ? `Camouflage on generator: ${Math.ceil(p.camoGen - this.m.time)}s` : 'Camouflage on generator') : 'Camouflage up');
+      if (c?.on) stats.push(`Hiding ${c.hidden || 0}/${CAMO.buildings} buildings${c.over ? ` (${c.over} more inside, not hidden)` : ''}`);
+    }
     h += `<p class="stats">${stats.map(esc).join(' · ')}</p>`;
     const acts = [];
     if (e.kind === 'unit') {
@@ -795,7 +803,8 @@ export class HUD {
     const text = md.type === 'place' ? `Place ${esc(BUILDINGS[md.defId].name)}${BUILDINGS[md.defId].sea ? ' on a gas field you found' : ''}`
       : md.type === 'order' ? { move: 'Tap destination', attack: 'Tap target or area', patrol: 'Tap patrol point' }[md.order]
         : md.type === 'full' ? 'Full attack: tap the target'
-          : md.type === 'course' ? (md.pts.length < 2 ? 'Mine course: tap points on the sea' : `Mines <b>${md.mines || 0}</b> · $${kfmt(minesCost)}`)
+          : md.type === 'course' ? (md.stage === 'start' ? 'Mine course: tap the start point on the sea' : md.stage === 'end' ? 'Mine course: tap the end point'
+            : md.sel >= 0 ? 'Tap the new spot for this point' : `Drag points · Mines <b>${md.mines || 0}</b> · $${kfmt(minesCost)}`)
             : salvo ? `${esc(AB_SHORT[md.ab.id] || md.ab.name)}: ${md.pts.length ? `${md.pts.length} target${md.pts.length > 1 ? 's' : ''}` : 'tap targets'}`
               : `${esc(md.ab.name)}: tap target`;
     const ico = md.type === 'place' ? 'build' : md.type === 'order' ? (md.order === 'move' ? 'move' : md.order === 'patrol' ? 'patrol' : 'target') : md.type === 'full' ? 'full' : AB_ICON[md.ab?.id] || 'target';
@@ -807,7 +816,7 @@ export class HUD {
         + `<button class="btn primary sm" data-act="firesalvo" ${md.pts.length ? '' : 'disabled'}>Fire ${md.count}</button>`;
     }
     if (md.type === 'course') {
-      extra = `<button class="btn sm" data-act="course-undo" ${md.pts.length ? '' : 'disabled'}>Undo</button><button class="btn primary sm" data-act="course-lay" ${md.pts.length > 1 ? '' : 'disabled'}>Lay mines</button>`;
+      extra = `<button class="btn sm" data-act="course-undo" ${md.pts.length ? '' : 'disabled'}>Start over</button><button class="btn primary sm" data-act="course-lay" ${md.stage === 'edit' ? '' : 'disabled'}>Apply</button>`;
     }
     bar.innerHTML = `<span class="mi">${icon(ico)}</span><span class="mt">${text}</span>${extra}<button class="mx" data-act="cancelmode" aria-label="Cancel">${icon('close')}</button>`;
     this.renderSel(true);
@@ -961,6 +970,7 @@ export class HUD {
       <div class="col">
         <button class="btn primary" data-act="resume">${icon('play')} ${mp ? 'Back to battle' : 'Resume'}</button>
         ${s ? `<div class="row tight"><button class="btn" data-act="sound">${icon(s.muted ? 'mute' : 'sound')} Sound ${s.muted ? 'off' : 'on'}</button><button class="btn" data-act="music">${icon(s.musicOn ? 'sound' : 'mute')} Music ${s.musicOn ? 'on' : 'off'}</button></div>` : ''}
+        ${this.picture ? gfxPicker('act') : ''}
         ${!mp && this.saves && !this.m.over && this.m.local.alive ? `<button class="btn" data-act="save">${icon('save')} Save game</button>` : ''}
         <button class="btn" data-act="manual">${icon('book')} Field manual</button>
         ${this.m.local.alive ? `<button class="btn" data-act="surrender">${icon('flag')} Surrender</button>` : ''}
@@ -1139,7 +1149,7 @@ export class HUD {
         <li><b>Homes set the unit limit</b>: the capitol houses 150 units, each house 25 and each residential complex 100, up to 500. The top bar shows units and buildings against their limits (50 buildings per nation). Losing homes frustrates your people.</li>
         <li><b>Demolish</b> any building except a capitol. Its rubble stays until a builder clears it, recovering 70% of the cost. Build up to 3 <b>capitols</b>, well apart, so the government survives if one falls.</li>
         <li><b>Gas</b>: aircraft and ships find bubbling gas fields at sea. A supply ship builds a rig on a field, and up to 3 gas carriers ship each load to your shipyard for $5,000.</li>
-        <li><b>Sea mines</b>: a corvette lays mines along a course you draw (only you see it) and replaces mines that go off. Minesweepers find and clear enemy mines for $400 each.</li>
+        <li><b>Sea mines</b>: a corvette lays mines along a course you set (only you see it): tap a start point and an end point, drag the 5 points between them to bend the line, then Apply. It replaces mines that go off. Minesweepers find and clear enemy mines for $400 each.</li>
         <li><b>Salvos</b>: before firing, set how many missiles to launch with − and +, tap one or more targets, then press Fire.</li>
         <li><b>Nuclear missiles</b> need enriched uranium (uranium mine, then enrichment plant) and each launcher fires one every 30 minutes.</li>
         <li><b>The 360° button</b> in the corner follows your selected unit. Drag to orbit.</li>

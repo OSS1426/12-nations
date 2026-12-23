@@ -23,6 +23,11 @@ function pinMat(c) { return (pinMats[c] ||= new THREE.MeshBasicMaterial({ color:
 const courseMat = new THREE.LineBasicMaterial({ color: '#ff6b5a', transparent: true, opacity: 0.9, depthWrite: false });
 const courseDot = new THREE.SphereGeometry(1, 8, 6);
 const courseDotMat = new THREE.MeshBasicMaterial({ color: '#ff3b30', transparent: true, opacity: 0.75, depthWrite: false });
+// mine course handles: start (green), end (red) and the pivots between (yellow)
+const handleGeo = new THREE.SphereGeometry(1, 14, 10);
+const handleRing = new THREE.RingGeometry(1.25, 1.7, 28).rotateX(-Math.PI / 2);
+const handleMats = ['#51cf66', '#ffd43b', '#ff6b6b', '#ffffff'].map((c) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }));
+export const COURSE_PIVOTS = 5;
 const pinHead = new THREE.ConeGeometry(1.3, 3.2, 10).rotateX(Math.PI);
 const pinBall = new THREE.SphereGeometry(1.1, 12, 8);
 
@@ -53,7 +58,12 @@ export class Controller extends EventTarget {
       move: (e) => this._move(e),
       ctx: (e) => { e.preventDefault(); },
       key: (e) => this._key(e),
+      grab: (e) => this._grabHandle(e),
+      drag: (e) => this._dragHandle(e),
+      drop: (e) => this._dropHandle(e),
     };
+    // capture phase: a finger on a mine-course handle drags it instead of the map
+    window.addEventListener('pointerdown', this._on.grab, true);
     dom.addEventListener('pointerdown', this._on.down);
     window.addEventListener('pointerup', this._on.up);
     dom.addEventListener('pointermove', this._on.move);
@@ -67,6 +77,7 @@ export class Controller extends EventTarget {
     this.dom.removeEventListener('pointermove', this._on.move);
     this.dom.removeEventListener('contextmenu', this._on.ctx);
     window.removeEventListener('keydown', this._on.key);
+    window.removeEventListener('pointerdown', this._on.grab, true);
     this.cancelMode();
     this.m.root.remove(this.marks, this.rings, this.lines);
   }
@@ -142,7 +153,7 @@ export class Controller extends EventTarget {
   tap(ndc, { right = false, shift = false } = {}) {
     if (this.pendingAttack) { this.pendingAttack = null; this.emit('pick-weapon', null); }
     if (this.mode) {
-      const ent = this.mode.type !== 'place' ? this.pickEntity(ndc) : null;
+      const ent = this.mode.type !== 'place' && this.mode.type !== 'course' ? this.pickEntity(ndc) : null;
       const g = ent ? { x: ent.x, z: ent.z } : this.pickGround(ndc);
       if (g) this.confirmMode(g, ent);
       return;
@@ -342,6 +353,23 @@ export class Controller extends EventTarget {
     const e = this.m.get(entityId);
     const ab = this.m.abilityFor(e, abilityId);
     if (!ab) return;
+    // (the mine course comes first: it is not a one-tap ability)
+    if (ab.course) {
+      // sea mines: tap the start and the end of the line; 5 pivots appear on it.
+      // Drag any point (or tap it, then tap its new spot) to bend the course, then Apply.
+      const line = new THREE.Line(new THREE.BufferGeometry(), courseMat);
+      line.frustumCulled = false;
+      line.renderOrder = 20;
+      const dots = new THREE.InstancedMesh(courseDot, courseDotMat, MINES.max);
+      dots.count = 0;
+      dots.frustumCulled = false;
+      const handles = new THREE.Group();
+      handles.renderOrder = 30;
+      this.m.root.add(line, dots, handles);
+      this.mode = { type: 'course', stage: 'start', entityId, abilityId, ab, pts: [], line, dots, handles, sel: -1, pins: [] };
+      this.emit('mode');
+      return;
+    }
     if (!ab.targeted) {
       if (this.planner.active && !ab.toggle && !ab.upgrade) {
         this.planner.add({ unitIds: [entityId], type: 'ability', abilityId, x: e.x, z: e.z, label: ab.name, units: summarize([e]) });
@@ -350,18 +378,6 @@ export class Controller extends EventTarget {
       const r = this.m.useAbility(entityId, abilityId);
       if (r && r.ok === false) this.emit('toast', { text: r.reason, kind: 'warn' });
       this.emit('selection');
-      return;
-    }
-    if (ab.course) {
-      // sea mines: tap points to draw the course, then Lay mines
-      const line = new THREE.Line(new THREE.BufferGeometry(), courseMat);
-      line.frustumCulled = false;
-      const dots = new THREE.InstancedMesh(courseDot, courseDotMat, MINES.max);
-      dots.count = 0;
-      dots.frustumCulled = false;
-      this.m.root.add(line, dots);
-      this.mode = { type: 'course', entityId, abilityId, ab, pts: [], line, dots, pins: [] };
-      this.emit('mode');
       return;
     }
     const ring = new THREE.Mesh(ringGeo(ab.range, Math.max(1.5, ab.range / 120)), new THREE.MeshBasicMaterial({ color: ab.nuke ? '#ffd43b' : '#ff8787', transparent: true, opacity: 0.7, depthWrite: false, side: THREE.DoubleSide }));
@@ -403,23 +419,41 @@ export class Controller extends EventTarget {
     this._useAbilityAt(md, list);
   }
 
-  // ---- sea mine course
-  _addCoursePoint(md, g) {
-    if (md.pts.length >= 16) return;
-    md.pts.push({ x: g.x, z: g.z });
+  // ---- sea mine course: start, end, and COURSE_PIVOTS points between them
+  _coursePoint(md, g) {
+    const p = { x: g.x, z: g.z };
+    if (md.stage === 'start') {
+      md.pts = [p];
+      md.stage = 'end';
+    } else if (md.stage === 'end') {
+      const a = md.pts[0];
+      if (Math.hypot(p.x - a.x, p.z - a.z) < MINES.spacing * 2) { this.emit('toast', { text: 'Tap the end point further from the start', kind: 'warn' }); return; }
+      const n = COURSE_PIVOTS + 1;
+      md.pts = Array.from({ length: n + 1 }, (_, i) => ({ x: a.x + ((p.x - a.x) * i) / n, z: a.z + ((p.z - a.z) * i) / n }));
+      md.stage = 'edit';
+    } else if (md.sel >= 0) {
+      md.pts[md.sel] = p;
+      md.sel = -1;
+    } else {
+      this.emit('toast', { text: 'Drag a point to move it, or tap a point and then its new spot', kind: 'info' });
+      return;
+    }
     this._drawCourse(md);
     this.emit('mode');
   }
 
+  // Start over: tap a new start point.
   undoCourse() {
     const md = this.mode;
     if (md?.type !== 'course' || !md.pts.length) return;
-    md.pts.pop();
+    md.pts = [];
+    md.stage = 'start';
+    md.sel = -1;
     this._drawCourse(md);
     this.emit('mode');
   }
 
-  // The smoothed course and where each mine will go.
+  // The smoothed course, its handles and where each mine will go.
   _drawCourse(md) {
     const curve = smoothCourse(md.pts);
     const pos = [];
@@ -434,12 +468,102 @@ export class Controller extends EventTarget {
     for (let i = 0; i < n; i++) md.dots.setMatrixAt(i, M.makeTranslation(mines[i].x, 0.8, mines[i].z));
     md.dots.count = n;
     md.dots.instanceMatrix.needsUpdate = true;
+    // handles
+    const hs = md.handles;
+    while (hs.children.length > md.pts.length) hs.remove(hs.children[hs.children.length - 1]);
+    md.pts.forEach((q, i) => {
+      let h = hs.children[i];
+      if (!h) {
+        h = new THREE.Group();
+        h.add(new THREE.Mesh(handleGeo, handleMats[1]), new THREE.Mesh(handleRing, handleMats[3]));
+        h.children.forEach((c) => { c.renderOrder = 30; });
+        hs.add(h);
+      }
+      const last = md.stage === 'edit' && i === md.pts.length - 1;
+      h.children[0].material = handleMats[i === 0 ? 0 : last ? 2 : 1];
+      h.children[1].visible = i === md.sel;
+      h.position.set(q.x, Math.max(0, this.m.world.height(q.x, q.z)) + 2, q.z);
+    });
+    this._scaleHandles(md);
+  }
+
+  // Handles keep the same size on screen at any zoom.
+  _scaleHandles(md) {
+    for (const h of md.handles.children) {
+      const d = this.camera.position.distanceTo(h.position);
+      h.scale.setScalar(THREE.MathUtils.clamp(d * 0.018, 1.2, 9));
+    }
+  }
+
+  // The handle under a screen point (within a finger's reach), or -1.
+  _handleAt(e) {
+    const md = this.mode;
+    if (md?.type !== 'course' || !md.pts.length) return -1;
+    const r = this.dom.getBoundingClientRect();
+    const reach = e.pointerType === 'mouse' ? 18 : 30;
+    const v = new THREE.Vector3();
+    let best = -1, bd = reach;
+    md.handles.children.forEach((h, i) => {
+      v.copy(h.position).project(this.camera);
+      if (v.z > 1) return;
+      const x = r.left + ((v.x + 1) / 2) * r.width, y = r.top + ((1 - v.y) / 2) * r.height;
+      const d = Math.hypot(x - e.clientX, y - e.clientY);
+      if (d < bd) { bd = d; best = i; }
+    });
+    return best;
+  }
+
+  _grabHandle(e) {
+    const md = this.mode;
+    if (md?.type !== 'course' || md.stage !== 'edit' || e.target !== this.dom || md.drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const i = this._handleAt(e);
+    if (i < 0) return;
+    // keep the map still: the camera never sees this finger
+    e.stopPropagation();
+    e.preventDefault();
+    md.drag = { i, id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+    try { this.dom.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
+    window.addEventListener('pointermove', this._on.drag, true);
+    window.addEventListener('pointerup', this._on.drop, true);
+    window.addEventListener('pointercancel', this._on.drop, true);
+  }
+
+  _dragHandle(e) {
+    const md = this.mode;
+    const dr = md?.drag;
+    if (!dr || e.pointerId !== dr.id) return;
+    e.stopPropagation();
+    if (!dr.moved && Math.hypot(e.clientX - dr.x, e.clientY - dr.y) < 6) return;
+    dr.moved = true;
+    const g = this.pickGround(this.ndc(e));
+    if (!g) return;
+    md.pts[dr.i] = { x: g.x, z: g.z };
+    md.sel = -1;
+    this._drawCourse(md);
+    if (!dr.raf) dr.raf = requestAnimationFrame(() => { dr.raf = 0; if (this.mode === md) this.emit('mode'); });
+  }
+
+  _dropHandle(e) {
+    const md = this.mode;
+    const dr = md?.drag;
+    if (dr && e.pointerId !== dr.id) return;
+    window.removeEventListener('pointermove', this._on.drag, true);
+    window.removeEventListener('pointerup', this._on.drop, true);
+    window.removeEventListener('pointercancel', this._on.drop, true);
+    if (!dr) return;
+    e.stopPropagation();
+    try { this.dom.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    md.drag = null;
+    // a tap on a point (no drag) selects it: the next tap moves it there
+    if (!dr.moved && e.type === 'pointerup') md.sel = md.sel === dr.i ? -1 : dr.i;
+    this._drawCourse(md);
+    this.emit('mode');
   }
 
   finishCourse() {
     const md = this.mode;
     if (md?.type !== 'course') return;
-    if (md.pts.length < 2) { this.emit('toast', { text: 'Tap at least two points on the sea', kind: 'warn' }); return; }
+    if (md.stage !== 'edit') { this.emit('toast', { text: md.stage === 'start' ? 'Tap the start point on the sea' : 'Tap the end point on the sea', kind: 'warn' }); return; }
     this._useAbilityAt(md, md.pts);
   }
 
@@ -476,7 +600,7 @@ export class Controller extends EventTarget {
       this.emit('order', { type: 'full', point: g });
       return;
     }
-    if (md.type === 'course') { this._addCoursePoint(md, g); return; }
+    if (md.type === 'course') { this._coursePoint(md, g); return; }
     if (md.type === 'order') {
       const target = ent && ent.owner !== this.m.local.index && md.order === 'attack' ? ent : null;
       this.cancelMode();
@@ -526,7 +650,8 @@ export class Controller extends EventTarget {
     if (!md) return;
     if (md.ghost) this.m.root.remove(md.ghost);
     if (md.ring) this.m.root.remove(md.ring, md.cross);
-    if (md.line) { this.m.root.remove(md.line, md.dots); md.line.geometry.dispose(); md.dots.dispose(); }
+    if (md.drag) this._dropHandle({ pointerId: md.drag.id, type: 'cancel', stopPropagation() {} });
+    if (md.line) { this.m.root.remove(md.line, md.dots, md.handles); md.line.geometry.dispose(); md.dots.dispose(); }
     for (const pin of md.pins || []) this.m.root.remove(pin);
     this.mode = null;
     this.emit('mode');
@@ -639,6 +764,10 @@ export class Controller extends EventTarget {
       else this.mode.ring.position.set(e.x, 1, e.z);
     }
     if (this.mode?.type === 'order' && !this.ownUnits().length) this.cancelMode();
+    if (this.mode?.type === 'course') {
+      if (!this.m.get(this.mode.entityId)) this.cancelMode();
+      else this._scaleHandles(this.mode);
+    }
     this._updateMarkers(dt);
     this._updateRanges();
     if (changed) this.emit('selection');

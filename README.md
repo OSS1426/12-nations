@@ -2,7 +2,7 @@
 
 A 3D, mobile-friendly, real-time geopolitical strategy game for the browser, built with Three.js. Twelve fictional superpowers, procedurally generated flags and maps, and an economy where every action has a cost.
 
-This is **build 5**: Solo Mode against the computer (Easy, Normal or Hard) for signed-in players, a Tutorial, accounts and lobbies on Google Sheets, and live Rivals battles for 2 to 12 players. The interface speaks English, Arabic, Hebrew and Thai. Players keep 3 saved battles on the game server and can load them on any device. It has music and sound effects, an opening cinematic (`media/12-nations-intro.mp4` is the same intro as a video), and the back button behaves like an app's: it never leaves the game without asking. See `3d_geopolitical_strategy_game_design_prompt.md` for the full brief.
+This is **build 6**: Solo Mode against the computer (Easy, Normal or Hard) for signed-in players, a Tutorial, accounts and lobbies on Google Sheets, and live Rivals battles for 2 to 12 players. Leaderboards under Solo and Rivals show the fastest wins and the fewest units lost (top 12, the 12 nations, and the rivals you have played). The interface speaks English, Arabic, Hebrew and Thai. Players keep 3 saved battles on the game server and can load them on any device. Graphics have four quality levels (Low, Medium, High, Ultra) plus Auto. It has music and sound effects, an opening cinematic (`media/12-nations-intro.mp4` is the same intro as a video), and the back button behaves like an app's: it never leaves the game without asking. See `3d_geopolitical_strategy_game_design_prompt.md` for the full brief.
 
 It runs in Chrome, Edge, Firefox, Safari (Mac, iPhone and iPad) and Samsung Internet. On iPhone, Safari has no full screen for web pages: add the game to the Home Screen (Share > Add to Home Screen) and it opens full screen.
 
@@ -29,11 +29,11 @@ No build step is needed. Three.js is bundled in `js/lib`, so nothing loads from 
 Without a server the game runs offline: players are guests and only Solo works. To switch on accounts and Rivals lobbies:
 
 1. Create a Google Sheet, open **Extensions > Apps Script**, and paste in `server/Code.gs`.
-2. Run the `setup` function once and allow access. It creates the Players, Sessions, Lobbies and LobbyPlayers tabs. The Saves tab (saved battles) is added by itself the first time someone saves.
+2. Run the `setup` function once and allow access. It creates the Players, Sessions, Lobbies and LobbyPlayers tabs. The Saves (saved battles), Scores (leaderboard wins) and Matches (who played whom in Rivals) tabs are added by themselves when first needed.
 3. **Deploy > New deployment > Web app**, with **Execute as: Me** and **Who has access: Anyone**.
 4. Paste the Web app URL (ending in `/exec`) into `apiUrl` in `js/config.js`.
 
-After changing the script, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same. **Build 5 changed `server/Code.gs`** (3 saved battles per player, and each player's language): paste the new file over the old one and publish a new version this way. Existing tabs are kept; a missing column or tab is added by itself.
+After changing the script, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same. **Build 6 changed `server/Code.gs`** (leaderboards: the Scores and Matches tabs): paste the new file over the old one and publish a new version this way. Existing tabs are kept; a missing column or tab is added by itself.
 
 What the server does:
 
@@ -42,6 +42,7 @@ What the server does:
 - Three wrong passwords in a row lock the account and email a 6-digit code (valid 15 minutes, 5 tries). The code opens a one-time page to set a new password, which unlocks the account and signs out other devices. "Forgot password?" uses the same code. The brief's "view current password for 15 seconds" option is left out on purpose, because it would need readable passwords.
 - Rivals lobbies: 6-character invitation codes, 2 to 12 players, one nation per player, and the brief's rule that the host can start early only if every joined player approves.
 - Saved battles: 3 slots per player in the Saves tab, compressed, so a battle saved on a phone loads on a computer. The player's language is kept in the Players tab.
+- Leaderboards: each win (Solo or Rivals) is a row in the Scores tab with its time and units lost. A Rivals win counts once per match, and only for a player who was in that match. Boards are cached for a minute; nobody's email or player id is ever sent to other players.
 - Limits: a Gmail account can email 100 recipients a day from scripts, so at most 100 codes a day.
 
 ### How live Rivals battles work
@@ -97,7 +98,10 @@ Buttons are icons with short labels. Hover (or press and hold on a phone) to rea
 - **Air defence network:** radars and AEW&C planes detect aircraft and missiles far beyond eyesight. SAM and ABM batteries can only fire at what your network detects.
 - **Aircraft** have fuel. They return to an airbase, a carrier or the Capitol's airstrip to refuel, and tankers refuel them in flight.
 - **Battle planner:** turn on Plan mode, then give orders. Each order becomes a numbered step with an optional delay. Press **Command** to launch the whole operation, then use **Hotspots** to watch and reinforce.
-- **Win** by destroying the enemy Capitols, then any units they fight on with. You can surrender from the menu.
+- **Win** by destroying the enemy Capitols, then any units they fight on with. You can surrender from the menu. Your win goes on the leaderboard with its time and the units you lost.
+- **Camouflage towers ($5,000 each):** build 3 to 8 within 60 of each other. Everything of yours inside the shape they make (up to 10 buildings, plus units) disappears from enemy eyes, radar and the Target Map; enemy eyes right next to it still see. The field needs electricity; in a blackout a tower's backup generator (30 oil) keeps it up for 45 seconds, and starts by itself when it is ready.
+- **Sea mines:** select a corvette, press Lay sea mines, tap a start point and an end point on the sea, drag any of the 5 points between them to bend the line (or tap a point, then its new spot), then press Apply.
+- **Graphics:** the battle menu (☰) and the start screen have a Graphics setting. Auto picks Medium on phones and High on computers, and steps down by itself if a battle runs slowly. High adds anti-aliasing, glowing fire and lights, colour grading and the cloud layer; Ultra adds soft contact shadows and sharper shadows.
 
 ### Power modes
 
@@ -120,7 +124,9 @@ js/game/planner.js    battle planner
 js/game/input.js      taps, clicks, selection and orders
 js/game/models.js     procedural 3D models
 js/ui/                menus and HUD
-js/game/scene.js      sky, light, shadows and tone mapping
+js/game/scene.js      sky, clouds, light, shadows and tone mapping
+js/game/gfx.js        graphics quality levels and the effect chain (bloom, ambient occlusion, grading)
+js/game/scores.js     leaderboards: wins recorded and boards fetched
 js/game/effects.js    explosions, smoke trails and other particles
 js/game/tutorial.js   in-game tutorial
 js/game/intro.js      opening cinematic
@@ -136,7 +142,7 @@ js/net/sync.js        Rivals battle sync between host and players
 server/Code.gs        the Apps Script server: accounts, lobbies and the battle relay (paste into Apps Script)
 media/                the intro as a video and the app icons
 manifest.json         full-screen landscape web app settings
-js/lib/               three.js r187 (MIT), and ES Module Shims (MIT) for older Safari
+js/lib/               three.js r187 with its post-processing add-ons (MIT), and ES Module Shims (MIT) for older Safari
 ```
 
 To rebalance the game, edit the numbers in `js/data/`. To change a translation, edit `js/lang/<code>.js`: each line is the English text and its translation.
@@ -144,6 +150,7 @@ To rebalance the game, edit the numbers in `js/data/`. To change a translation, 
 ## Next steps
 
 1. **Roadmap:** in-app purchases, referrals, diplomacy and alliances, tactical chat that rivals can intercept or jam.
+1. **Graphics beyond this:** the next big step would be hand-made 3D models and textures (buildings, units, ground) made in a tool such as Blender and loaded as glTF files; the engine already supports them. Moving to Unity would mean rebuilding the whole game in C#, with much larger downloads on phones.
 2. **Bigger Rivals battles:** if many players on strict networks can't make the direct link, a hosted realtime service (such as Firebase) would carry battles faster than the Apps Script relay.
 
 ### Suggested additions to the brief

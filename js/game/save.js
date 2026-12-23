@@ -37,7 +37,7 @@ export function serialize(m, meta) {
   const players = m.players.map((p) => ({
     stocks: p.stocks, indices: p.indices, indexTarget: p.indexTarget, population: r2(p.population), stability: r2(p.stability),
     housing: p.housing, frustration: r2(p.frustration), outrage: r2(p.outrage), weariness: r2(p.weariness), upgrades: p.upgrades,
-    stats: p.stats, alive: p.alive, fallen: p.fallen || null, capitolId: p.capitolId, home: p.home, hackedUntil: p.hackedUntil || 0,
+    stats: p.stats, alive: p.alive, fallen: p.fallen || null, capitolId: p.capitolId, home: p.home, hackedUntil: p.hackedUntil || 0, camoGen: p.camoGen || 0,
     known: [...p.known.entries()], gasFound: [...p.gasFound], headless: !!p.headless, fightOn: !!p.fightOn,
   }));
   const entities = [];
@@ -127,7 +127,7 @@ export function restoreInto(m, s) {
     Object.assign(p, {
       stocks: { uranium: 0, enriched: 0, ...d.stocks }, indices: d.indices, indexTarget: d.indexTarget, population: d.population, stability: d.stability,
       housing: d.housing, frustration: d.frustration || 0, outrage: d.outrage || 0, weariness: d.weariness || 0, upgrades: d.upgrades,
-      stats: d.stats, alive: d.alive, fallen: d.fallen, capitolId: d.capitolId, home: d.home, hackedUntil: (d.hackedUntil || 0),
+      stats: d.stats, alive: d.alive, fallen: d.fallen, capitolId: d.capitolId, home: d.home, hackedUntil: (d.hackedUntil || 0), camoGen: (d.camoGen || 0),
       known: new Map(d.known || []), gasFound: new Set(d.gasFound || []), headless: !!d.headless, fightOn: !!d.fightOn,
     });
   });

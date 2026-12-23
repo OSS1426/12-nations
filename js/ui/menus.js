@@ -11,18 +11,21 @@ import { icon, esc } from './icons.js';
 import { api, canStartLobby, isInviteCode } from '../net/api.js';
 import { listSlots, loadSlot, deleteSlot, savedAgo } from '../game/slots.js';
 import { LANGS, currentLang, setLang } from '../i18n.js';
+import { fetchBoard, BOARD_SIZE } from '../game/scores.js';
+import { gfxPicker } from './graphics.js';
 
 const STEPS = ['power', 'game', 'nation'];
 const STEP_NAMES = { power: 'Power mode', game: 'Game mode', nation: 'Nation' };
 const BACK = {
   signin: 'title', register: 'title', forgot: 'signin', code: 'signin', newpass: 'signin', profile: 'title',
-  power: 'title', game: 'power', nation: 'game', rivals: 'game', load: 'title', closed: 'title',
+  power: 'title', game: 'power', nation: 'game', rivals: 'game', load: 'title', closed: 'title', graphics: 'title',
 };
 const POLL_MS = 4000;
 
 export class Menus {
-  constructor(root, { onStart, onIntro = null, onResume = null, onExit = null, sound = null, state = {}, saved = null }) {
+  constructor(root, { onStart, onIntro = null, onResume = null, onExit = null, sound = null, picture = null, state = {}, saved = null }) {
     this.root = root;
+    this.picture = picture;
     this.onStart = onStart;
     this.onIntro = onIntro;
     this.onResume = onResume;
@@ -31,7 +34,8 @@ export class Menus {
     this.sound = sound;
     let level = 'normal';
     try { level = localStorage.getItem('12n-level') || 'normal'; } catch { /* storage unavailable */ }
-    this.state = { screen: 'title', power: null, game: null, nationId: null, players: 4, level, ...state };
+    this.state = { screen: 'title', power: null, game: null, nationId: null, players: 4, level, board: { sort: 'time', view: 'players' }, ...state };
+    this.boards = new Map(); // leaderboards fetched in this visit: key -> { data, err, busy, at }
     this.notice = state.notice ? { text: state.notice } : null; // one-time message shown on the next screen
     delete this.state.notice;
     this.resetToken = null; // kept out of state so it is never saved
@@ -120,6 +124,8 @@ export class Menus {
       case 'exit-yes': s.exitAsk = false; this.render(); this.onExit?.(); return;
       case 'reopen': s.screen = 'title'; break;
       case 'language': s.langFrom = s.screen; s.screen = 'language'; break;
+      case 'graphics': s.screen = 'graphics'; break;
+      case 'gfx': this.picture?.set(d.v); break;
       case 'lang': {
         const id = d.v;
         setLang(id).then(() => {
@@ -140,6 +146,9 @@ export class Menus {
       case 'game': s.game = d.v; s.screen = d.v === 'rivals' ? 'rivals' : 'nation'; break;
       case 'nation': s.nationId = d.v; break;
       case 'level': s.level = d.v; try { localStorage.setItem('12n-level', d.v); } catch { /* storage unavailable */ } break;
+      case 'board-sort': s.board = { ...s.board, sort: d.v }; this.renderBoards(); return;
+      case 'board-view': s.board = { ...s.board, view: d.v }; this.renderBoards(); return;
+      case 'board-level': s.level = d.v; try { localStorage.setItem('12n-level', d.v); } catch { /* storage unavailable */ } if (s.screen === 'nation') break; this.renderBoards(); return;
       case 'continue': if (this.saved) { Object.assign(s, { screen: 'loading', nationId: this.saved.nationId, opponentId: this.saved.opponentId, tutorial: false }); this.render(); setTimeout(() => this.onResume?.(this.saved), 60); } return;
       case 'not-now': this.saved = null; break;
       case 'players': s.players = Math.max(2, Math.min(12, s.players + Number(d.v))); break;
@@ -333,6 +342,7 @@ export class Menus {
       title: () => this.title(),
       load: () => this.loadGame(),
       language: () => this.language(),
+      graphics: () => this.graphics(),
       closed: () => this.closed(),
       signin: () => this.signin(),
       register: () => this.register(),
@@ -405,6 +415,7 @@ export class Menus {
         <div class="row center extras">
           <p class="guest">${who}</p>
           <button class="ibtn" data-go="language" aria-label="Language" title="Language">${icon('globe')}</button>
+          ${this.picture ? `<button class="ibtn" data-go="graphics" aria-label="Graphics" title="Graphics">${icon('graphics')}</button>` : ''}
           <button class="ibtn" data-go="sound" aria-label="${this.sound?.muted ? 'Turn sound on' : 'Turn sound off'}" title="Sound effects">${icon(this.sound?.muted ? 'mute' : 'sound')}</button>
           <button class="ibtn ${this.sound && !this.sound.musicOn ? 'off' : ''}" data-go="music" aria-label="${this.sound?.musicOn ? 'Turn music off' : 'Turn music on'}" title="Music">${icon('music')}</button>
         </div>
@@ -482,6 +493,15 @@ export class Menus {
       ${this.langPicker()}
       <p class="note">${api.signedIn() ? 'Your choice is saved to your account and follows you to every device.' : 'Signed-in players keep their language on every device.'}</p>
       <p class="screen-msg msg" role="status"></p>
+    </div>`;
+  }
+
+  graphics() {
+    return `<div class="auth">
+      ${this.backBar('Graphics')}
+      <h2>${icon('graphics')} Graphics</h2>
+      ${gfxPicker('go')}
+      <p class="note">Saved on this device. You can also change it during a battle from the menu (☰).</p>
     </div>`;
   }
 
@@ -649,21 +669,29 @@ export class Menus {
     return `${this.crumbs('game')}
     <h2>Choose how to play</h2>
     <div class="cards three">
-      <button class="mode-card" data-go="game" data-v="solo">
-        <h3>Solo</h3>
-        <p>One on one against the computer. You pick your nation; the AI picks its own.</p>
-        <span class="pill-tag ok">Available</span>
-      </button>
-      <button class="mode-card" data-go="game" data-v="rivals">
-        <h3>Rivals</h3>
-        <p>A private match for 2 to 12 players. Share a 6-character invitation code by email or WhatsApp.</p>
-        <span class="pill-tag">${tag}</span>
-      </button>
-      <button class="mode-card" disabled>
-        <h3>Rivals Random</h3>
-        <p>Matchmaking with players around the world.</p>
-        <span class="pill-tag soon">Coming soon</span>
-      </button>
+      <div class="mode-col">
+        <button class="mode-card" data-go="game" data-v="solo">
+          <h3>Solo</h3>
+          <p>One on one against the computer. You pick your nation; the AI picks its own.</p>
+          <span class="pill-tag ok">Available</span>
+        </button>
+        <div class="mini-board" data-mini="solo">${this.miniBoard('solo')}</div>
+      </div>
+      <div class="mode-col">
+        <button class="mode-card" data-go="game" data-v="rivals">
+          <h3>Rivals</h3>
+          <p>A private match for 2 to 12 players. Share a 6-character invitation code by email or WhatsApp.</p>
+          <span class="pill-tag">${tag}</span>
+        </button>
+        <div class="mini-board" data-mini="rivals">${this.miniBoard('rivals')}</div>
+      </div>
+      <div class="mode-col">
+        <button class="mode-card" disabled>
+          <h3>Rivals Random</h3>
+          <p>Matchmaking with players around the world.</p>
+          <span class="pill-tag soon">Coming soon</span>
+        </button>
+      </div>
     </div>`;
   }
 
@@ -705,6 +733,7 @@ export class Menus {
         ${equal ? '' : `<small>${esc(n.strengths[0])}</small>`}
       </button>`).join('')}
     </div>
+    <section class="board" data-board="solo">${this.board('solo')}</section>
     ${detail}`;
   }
 
@@ -747,7 +776,79 @@ export class Menus {
       <li>2 to 12 players. Last nation standing wins.</li>
       <li>The host may start before everyone has joined only if every player who has joined approves. Never with fewer than 2.</li>
       <li>Any player can surrender, after confirming.</li>
-    </ul>`;
+    </ul>
+    <section class="board" data-board="rivals">${this.board('rivals')}</section>`;
+  }
+
+  // ---------------------------------------------------------------- leaderboards
+
+  // Fetches a board once a minute at most; the screen updates when it arrives.
+  boardData(mode, mini = false) {
+    const s = this.state;
+    const q = { mode, view: mini ? 'players' : s.board.view, sort: mini ? 'time' : s.board.sort, level: mode === 'solo' && !mini ? s.level : '' };
+    const key = `${q.mode}:${q.view}:${q.sort}:${q.level}`;
+    let c = this.boards.get(key);
+    if (!c || (!c.busy && Date.now() - c.at > 60000)) {
+      c = { busy: true, at: Date.now(), data: c?.data || null, err: null };
+      this.boards.set(key, c);
+      if (q.view === 'rivals' && !api.signedIn()) {
+        c.busy = false;
+        c.err = api.online() ? 'Sign in to see the players you have met in Rivals.' : 'My rivals needs the game server.';
+      } else {
+        fetchBoard(q).then((d) => { c.data = d; c.err = null; }).catch((err) => { c.err = err.message; })
+          .finally(() => { c.busy = false; c.at = Date.now(); if (!this.disposed) this.renderBoards(); });
+      }
+    }
+    return c;
+  }
+
+  // Refreshes only the leaderboards on screen (forms keep what was typed).
+  renderBoards() {
+    for (const el of this.root.querySelectorAll('[data-board]')) el.innerHTML = this.board(el.dataset.board);
+    for (const el of this.root.querySelectorAll('[data-mini]')) el.innerHTML = this.miniBoard(el.dataset.mini);
+  }
+
+  miniBoard(mode) {
+    const c = this.boardData(mode, true);
+    const rows = c.data?.rows?.slice(0, 3) || [];
+    const body = rows.length ? `<ol>${rows.map((r) => `<li class="${r.you ? 'you' : ''}"><span class="rk">${r.rank}</span><img class="flag" alt="" src="${drawFlag(NATION_BY_ID[r.nationId] || NATIONS[0], 40).url}"><b>${esc(r.name || 'You')}</b><span class="tm">${fmtClock(r.time)}</span><small>${r.lost} lost</small></li>`).join('')}</ol>`
+      : `<p class="empty">${c.busy ? 'Loading…' : c.err ? esc(c.err) : 'No wins yet. Be the first.'}</p>`;
+    return `<h4>${icon('trophy')} Fastest wins</h4>${body}`;
+  }
+
+  board(mode) {
+    const s = this.state, b = s.board;
+    const c = this.boardData(mode);
+    const d = c.data && c.data.view === b.view && c.data.sort === b.sort ? c.data : null;
+    const nations = b.view === 'nations';
+    let rows = d?.rows || [];
+    if (nations && d) {
+      // all 12 nations: those with a win first, the rest after them
+      const seen = new Set(rows.map((r) => r.nationId));
+      rows = rows.concat(NATIONS.filter((n) => !seen.has(n.id)).map((n) => ({ rank: null, nationId: n.id, time: null, lost: null, wins: 0 })));
+    }
+    const seg = (act, v, label, on) => `<button class="${on ? 'on' : ''}" data-go="${act}" data-v="${v}" aria-pressed="${on}">${label}</button>`;
+    const row = (r) => {
+      const n = NATION_BY_ID[r.nationId] || NATIONS[0];
+      const who = nations ? esc(n.name) : `${esc(r.name || 'You')}${r.you ? ' <i class="you-tag">You</i>' : ''}`;
+      return `<tr class="${r.you ? 'you' : ''} ${r.rank == null ? 'none' : ''}"><td class="rk">${r.rank ?? '–'}</td><td class="who"><img class="flag" alt="" src="${drawFlag(n, 40).url}"><span>${who}${!nations && mode === 'solo' && r.level && !s.level ? ` <small>${esc(LEVEL_NAMES[r.level] || r.level)}</small>` : ''}</span></td><td>${r.time == null ? '–' : fmtClock(r.time)}</td><td>${r.lost == null ? '–' : r.lost}</td><td>${r.wins || '–'}</td></tr>`;
+    };
+    const status = c.err ? `<p class="board-msg">${esc(c.err)}${c.err.startsWith('Sign in') ? ` <button class="linkbtn" data-go="signin" data-after="${s.screen}">Sign in</button>` : ''}</p>`
+      : !d ? '<p class="board-msg">Loading…</p>'
+        : !d.rows.length ? `<p class="board-msg">${b.view === 'rivals' ? 'No wins yet among the players you have met in Rivals.' : 'No wins yet. Win a battle to take the first place.'}</p>` : '';
+    return `<div class="board-head">
+        <h3>${icon('trophy')} Leaderboard <small>${mode === 'solo' ? 'Solo' : 'Rivals'}</small></h3>
+        <div class="seg" role="group" aria-label="Rank by">${seg('board-sort', 'time', 'Fastest win', b.sort === 'time')}${seg('board-sort', 'lost', 'Fewest units lost', b.sort === 'lost')}</div>
+        <div class="seg" role="group" aria-label="Show">${seg('board-view', 'players', `Top ${BOARD_SIZE}`, b.view === 'players')}${seg('board-view', 'nations', '12 nations', nations)}${seg('board-view', 'rivals', 'My rivals', b.view === 'rivals')}</div>
+        ${mode === 'solo' ? `<div class="seg" role="group" aria-label="Difficulty">${['easy', 'normal', 'hard'].map((l) => seg('board-level', l, LEVEL_NAMES[l], s.level === l)).join('')}</div>` : ''}
+      </div>
+      ${rows.length && !c.err ? `<table class="board-table">
+        <thead><tr><th>#</th><th>${nations ? 'Nation' : 'Player'}</th><th>Best time</th><th>Fewest lost</th><th>Wins</th></tr></thead>
+        <tbody>${rows.map(row).join('')}</tbody>
+        ${d.me ? `<tfoot>${row(d.me)}</tfoot>` : ''}
+      </table>` : ''}
+      ${status}
+      ${d?.local ? '<p class="board-note">No game server: these are the wins on this device.</p>' : ''}`;
   }
 
   openLobby(lobby) {
@@ -907,4 +1008,13 @@ export class Menus {
 function iphoneBrowser() {
   const standalone = navigator.standalone || matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
   return /iPhone|iPod/.test(navigator.userAgent) && !standalone;
+}
+
+const LEVEL_NAMES = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };
+
+// 754 -> "12:34", 4000 -> "1:06:40"
+function fmtClock(sec) {
+  const t = Math.max(0, Math.round(sec));
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`;
 }
