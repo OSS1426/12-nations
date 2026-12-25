@@ -101,9 +101,18 @@ export class Supers {
     const s = { def, nation, by, x, z, a: (deg * Math.PI) / 180, t0, px: x, pz: z, tx: x, tz: z, tick: 0, n: 0, queue: [], done: new Set(), toll: new Map(), stolen: 0 };
     s.view = superView(m, s);
     this.live.push(s);
+    this._clear(s);
     m.players[by].superUsed ||= t0 || 0.1;
     const L = m.local, near = [...m.entities.values()].some((e) => e.owner === L.index && !e.dead && Math.hypot(e.x - x, e.z - z) < def.r + 20);
     m.dispatchEvent(new CustomEvent('super', { detail: { def, by, x, z, mine: by === L.index, danger: near && by !== L.index } }));
+  }
+
+  // Host: everyone in danger starts to run (evac.js). The ray moves, and so
+  // does the area around it.
+  _clear(s) {
+    const m = this.m, steer = s.def.aim === 'steer';
+    if (m.role === 'client') return;
+    m.evac.warn({ x: s.px, z: s.pz, r: steer ? 34 : s.def.r + 12, until: s.t0 + s.def.lead + s.def.dur + 1, by: s.by, key: `s${s.by}` });
   }
 
   // The host told us where the ray is.
@@ -116,6 +125,7 @@ export class Supers {
       if (m.role !== 'client' && !m.over) {
         for (let q = s.queue.length - 1; q >= 0; q--) if (s.queue[q].t <= age) s.queue.splice(q, 1)[0].fn();
         if (age >= s.def.lead) STRIKE[s.def.id](m, s, age - s.def.lead, dt);
+        if (s.def.aim === 'steer' && every(s, age, 0.5, 'warnT')) this._clear(s);
       }
       s.view.update(age, dt);
       if (age > s.def.lead + s.def.dur) { s.view.dispose(); this.live.splice(i, 1); }

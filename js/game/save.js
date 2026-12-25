@@ -64,6 +64,7 @@ export function serialize(m, meta) {
     if (e.landed) d.ld = 1;
     if (e.onDeck) d.dk = 1;
     if (e.homeId) d.hm = e.homeId;
+    if (e.fled) d.fd = { o: plainOrder(e.fled.order), j: e.fled.jobs, x: r2(e.fled.x), z: r2(e.fled.z), u: r2(e.fled.until) };
     if (e.dived) d.dv = 1;
     if (e.cargo?.length) d.cg = e.cargo;
     if (e.carrier) d.cr = e.carrier;
@@ -127,6 +128,7 @@ export function restoreInto(m, s) {
     if (d.a) e.abilities = e.abilities.filter((ab) => !ab.upgrade || d.a.some((x) => x[0] === ab.id));
     e.order = d.ord || null;
     e.resume = d.res || null;
+    if (d.fd) e.fled = { order: d.fd.o, jobs: d.fd.j, x: d.fd.x, z: d.fd.z, until: d.fd.u };
     m._place(e);
   }
   s.players.forEach((d, i) => {

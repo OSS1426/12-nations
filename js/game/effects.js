@@ -48,6 +48,15 @@ function scorchTexture() {
   return t;
 }
 
+// It darkens the ground instead of covering it, so a crater keeps its shape.
+const scorchMaterial = () => new THREE.ShaderMaterial({
+  uniforms: { map: { value: SCORCH }, k: { value: 0.9 } },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: 'uniform sampler2D map; uniform float k; varying vec2 vUv; void main() { vec4 c = texture2D(map, vUv); gl_FragColor = vec4(mix(vec3(1.0), vec3(0.2, 0.18, 0.17) + c.rgb * 1.3, c.a * k), 1.0); }',
+  transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8,
+  blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor, blendEquation: THREE.AddEquation,
+});
+
 // A pressure wave seen from above: sharp in front, fading behind.
 function ringTexture(front, back) {
   const S = 256, c = document.createElement('canvas');
@@ -187,7 +196,7 @@ export class Effects {
       this.smoke.add({ x: x + Math.cos(a) * d, y: y + rnd(0.2, 0.9) * size, z: z + Math.sin(a) * d, vx: Math.cos(a) * size * 0.2, vy: high ? rnd(-0.4, 1) : rnd(1.4, 3.4) + size * 0.22, vz: Math.sin(a) * size * 0.2, life: rnd(3, 5.4) + size * 0.2, s0: size * rnd(0.8, 1.2), s1: size * rnd(2.6, 4), c0: [sh, sh * 0.96, sh * 0.92], c1: [sh + 0.22, sh + 0.21, sh + 0.2], a: 0.62, heat: 0.35, cool: 0.7 + size * 0.06, drag: 0.7, fin: 0.12 });
     }
     if (high) return;
-    if (wet) { this._column(x, z, size * 0.8); return; }
+    if (wet) { this._column(x, z, size * 0.8); this.match?.swell.ring(x, z, size * 0.8); return; }
     // earth thrown up in a fan, a skirt of dust along the ground, chunks
     for (let i = 0; i < Math.min(18, 5 + size * 1.6) * q; i++) {
       const a = Math.random() * 6.28, up = (5.5 + size * 1.5) * rnd(0.6, 1.25), sp = up * rnd(0.1, 0.42), k = rnd(0.55, 0.95);
@@ -205,7 +214,7 @@ export class Effects {
       }
     }
     if (size > 5) this._ring(x, gy + 0.6, z, size * 3.4, 0.55, '#fff0d8', 0.42);
-    if (size >= 2) this.scorch(x, z, size * 1.05);
+    if (size >= 2) this.scorch(x, z, size * (size > 4 ? 1.5 : 1.15));
   }
 
   // A ring that spreads over the ground or the water.
@@ -220,11 +229,12 @@ export class Effects {
     this.items.push({ obj: ring, t: -delay, life, kind: 'ring', size, alpha });
   }
 
-  // Burnt ground.
+  // Burnt ground: the mark of a shell stays for a minute, that of a big
+  // warhead for five.
   scorch(x, z, r) {
     SCORCH ||= scorchTexture();
     if (this._wet(x, z)) return;
-    if (this.scorches.length > 60) { const old = this.scorches.shift(); this.scene.remove(old.obj); old.obj.material.dispose(); old.obj.geometry.dispose(); }
+    if (this.scorches.length > (this.quality < 0.8 ? 50 : 90)) { const old = this.scorches.splice(this.scorches.reduce((b, q, i, l) => (q.life - q.t < l[b].life - l[b].t ? i : b), 0), 1)[0]; this.scene.remove(old.obj); old.obj.material.dispose(); old.obj.geometry.dispose(); }
     // a small sheet that follows the ground
     const n = Math.max(3, Math.min(20, Math.ceil(r * 0.9))), geo = new THREE.PlaneGeometry(2, 2, n, n).rotateX(-Math.PI / 2);
     const p = geo.attributes.position, R = r * 1.25, a = Math.random() * 6.28, c = Math.cos(a) * R, s = Math.sin(a) * R, gy = this._ground(x, z);
@@ -232,12 +242,12 @@ export class Effects {
       const u = p.getX(i), v = p.getZ(i), px = u * c - v * s, pz = u * s + v * c;
       p.setXYZ(i, px, this._ground(x + px, z + pz) - gy, pz);
     }
-    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: SCORCH, transparent: true, opacity: 0.85, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }));
+    const m = new THREE.Mesh(geo, scorchMaterial());
     m.position.set(x, gy + 0.08, z);
     m.renderOrder = 1;
     m.userData.ground = true;
     this.scene.add(m);
-    this.scorches.push({ obj: m, t: 0, life: 45 });
+    this.scorches.push({ obj: m, t: 0, life: Math.min(300, 40 + r * 17) });
   }
 
   // Nuclear blast: flash, rising fireball, mushroom cloud with a rolling cap,
@@ -322,6 +332,7 @@ export class Effects {
     // crater and rubble, then the lingering radiation
     this.onCrater?.(x, z, radius * 0.45);
     if (!this._wet(x, z)) this._rubble(x, z, radius * 0.45, 90 * k);
+    else ACTS.seablast(this, x, z, radius * 0.55, 12);
     this._radiation(x, z, radius * 1.3, 10 * k);
   }
 
@@ -450,7 +461,7 @@ export class Effects {
     inst.castShadow = true;
     this.scene.add(inst);
     this.rubbles.push(inst);
-    if (this.rubbles.length > 6) { const old = this.rubbles.shift(); this.scene.remove(old); old.dispose(); }
+    if (this.rubbles.length > 14) { const old = this.rubbles.shift(); this.scene.remove(old); old.dispose(); }
   }
 
   // A fire that keeps burning (wrecks, buildings, crash sites).
@@ -712,7 +723,8 @@ export class Effects {
           else if (i % 2 === 0) {
             for (let j = 0; j < 3; j++) this.fire.add({ x, y, z, vx: rnd(-6, 6) - D.x * 5, vy: rnd(0, 7), vz: rnd(-6, 6) - D.z * 5, life: rnd(0.15, 0.35), s0: 0.13, s1: 0.05, c0: SPARK[0], c1: SPARK[1], grav: 16, streak: 0.04, fin: 0 });
             const s = this.soilAt?.(x, z) || [0.5, 0.46, 0.4];
-            if (kind !== 'ciws') this.smoke.add({ x, y, z, vy: 1.8, life: rnd(0.5, 0.9), s0: 0.4, s1: 1.5, c0: s, a: 0.5, fin: 0 });
+            if (y < 1.5 && this._wet(x, z)) this.smoke.add({ x, y: 0.2, z, vx: rnd(-0.4, 0.4), vy: rnd(3, 5.5), vz: rnd(-0.4, 0.4), life: rnd(0.4, 0.7), s0: 0.3, s1: 1.1, c0: FOAMC, a: 0.75, grav: 10, fin: 0, wind: 0 }); // a little spout
+            else if (kind !== 'ciws') this.smoke.add({ x, y, z, vy: 1.8, life: rnd(0.5, 0.9), s0: 0.4, s1: 1.5, c0: s, a: 0.5, fin: 0 });
           }
         } });
       };
@@ -877,6 +889,7 @@ export class Effects {
     this.record?.('splash', [x, z, size]);
     this._fx('splash', x, 0, z, size);
     this._column(x, z, size);
+    this.match?.swell.ring(x, z, size);
   }
 
   drip(x, z, size) {
@@ -917,8 +930,8 @@ export class Effects {
       case 'bolt': this.bolt(a[0], a[1], a[2]); break;
       case 'tsunami': this.onTsunami?.(...a); break;
       case 'super': this.onSuper?.(...a); break;
-      default: ACTS[name]?.(this, ...a);
       case 'landslide': this.landslide(a[0], a[1], a[2], a[3]); break;
+      default: ACTS[name]?.(this, ...a);
     }
   }
 
@@ -970,7 +983,7 @@ export class Effects {
       const s = this.scorches[i];
       s.t += dt;
       if (s.t > s.life) { this.scene.remove(s.obj); s.obj.material.dispose(); s.obj.geometry.dispose(); this.scorches.splice(i, 1); continue; }
-      s.obj.material.opacity = 0.85 * Math.min(1, (s.life - s.t) / 8);
+      s.obj.material.uniforms.k.value = 0.9 * Math.min(1, (s.life - s.t) / 12);
     }
     this.chunks.update(dt, this);
     this.smoke.update(dt);
@@ -993,3 +1006,25 @@ export class Effects {
     this.items = []; this.trails = []; this.scorches = [];
   }
 }
+
+// What a heavy hit leaves around its crater: clods and rock, small fires and
+// smoke that rises from the hole for a while.
+ACTS.crater = (fx, x, z, r) => {
+  if (fx._wet(x, z)) return;
+  fx._rubble(x, z, r * 0.95, Math.round((6 + r * 1.6) * Math.min(1, fx.quality)));
+  for (let i = 0; i < 1 + r / 4; i++) {
+    const a = Math.random() * 6.28, d = r * rnd(0.2, 1.3), bx = x + Math.cos(a) * d, bz = z + Math.sin(a) * d;
+    if (!fx._wet(bx, bz)) fx._burn(bx, fx._ground(bx, bz) + 0.3, bz, rnd(0.7, 1.1) + r * 0.05, rnd(9, 16));
+  }
+};
+
+// Repairs at work: green sparks rise from the unit, with a welder's flash.
+ACTS.mend = (fx, x, y, z, r) => {
+  for (let i = 0; i < 5 * fx.quality; i++) {
+    const a = Math.random() * 6.28, d = r * rnd(0.15, 0.6);
+    fx.fire.add({ x: x + Math.cos(a) * d, y: Math.max(0.3, y) + rnd(0.6, 2), z: z + Math.sin(a) * d, vy: rnd(1.6, 3.2), life: rnd(0.7, 1.2), s0: 0.42, s1: 0.12, c0: [0.35, 1, 0.45], c1: [0.1, 0.7, 0.3], a: 0.9, drag: 0.6, fin: 0.1 });
+  }
+  const a = Math.random() * 6.28, wx = x + Math.cos(a) * r * 0.35, wz = z + Math.sin(a) * r * 0.35, wy = Math.max(0.3, y) + 1.6;
+  fx.fire.add({ x: wx, y: wy, z: wz, life: 0.12, s0: 1.1, s1: 0.7, c0: [0.75, 0.9, 1], soft: true, a: 0.9, fin: 0 });
+  for (let i = 0; i < 3; i++) fx.fire.add({ x: wx, y: wy, z: wz, vx: rnd(-3, 3), vy: rnd(1, 4), vz: rnd(-3, 3), life: rnd(0.25, 0.5), s0: 0.13, s1: 0.05, c0: SPARK[0], c1: SPARK[1], grav: 14, streak: 0.04, fin: 0 });
+};

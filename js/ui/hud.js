@@ -56,6 +56,7 @@ export class HUD {
     const L = this.m.local;
     this.root.innerHTML = `
     <div class="hud">
+      <div class="lasso" id="lasso" hidden></div>
       <header class="topbar">
         <button class="me" data-act="panel" data-panel="nation" aria-label="Nation overview">
           <img class="flag" alt="" src="${L.flag.url}">
@@ -77,8 +78,10 @@ export class HUD {
         <button data-act="panel" data-panel="plan" id="planBtn">${icon('plan')}<span>Plan</span></button>
         <button data-act="panel" data-panel="hotspots">${icon('hotspot')}<span>Hotspots</span><i class="badge" id="hotBadge" hidden></i></button>
         <button data-act="army">${icon('army')}<span>Army</span></button>
+        <button data-act="multi" id="multiBtn" title="Multi-select: pick units of different kinds together. Tap them one by one, or drag a box around them">${icon('multi')}<span>Select</span><i class="badge" id="multiBadge" hidden></i></button>
         <button data-act="fullattack" class="danger" id="fullBtn">${icon('full')}<span>Full attack</span></button>
-        <button data-act="recall">${icon('recall')}<span>Recall air</span></button>
+        <button data-act="recall" title="Aircraft return to the nearest base and stay parked">${icon('recall')}<span>Recall air</span></button>
+        <button data-act="deploy" id="deployBtn" title="Parked aircraft take off again, ready for orders" hidden>${icon('deploy')}<span>Deploy air</span><i class="badge" id="deployBadge" hidden></i></button>
         ${this.m.tutorial ? '' : `<button data-act="panel" data-panel="super" class="super" id="superBtn" title="Super weapon: once in every match">${icon('super')}<span>Super</span><i class="charge"></i></button>`}
         <button data-act="home">${icon('home')}<span>Capitol</span></button>
         ${this.m.multiplayer ? `<button data-act="panel" data-panel="allies" id="allyBtn" title="Alliances">${icon('handshake')}<span>Alliances</span><i class="badge" id="allyBadge" hidden></i></button>
@@ -111,7 +114,7 @@ export class HUD {
       res: $('res'), stab: $('stab'), clock: $('clock'), wx: $('wx'), side: $('side'), inflight: $('inflight'), toasts: $('toasts'),
       followbar: $('followbar'), modebar: $('modebar'), planbanner: $('planbanner'), sel: $('sel'), mm: $('mm'),
       modal: $('modal'), hotBadge: $('hotBadge'), planBtn: $('planBtn'), camfab: $('camfab'), coach: $('coach'),
-      picker: $('picker'), hackbox: $('hackbox'), spectator: $('spectator'), holdbar: $('holdbar'), wavebar: $('wavebar'), superBtn: $('superBtn'), title: $('title'), steerbar: $('steerbar'), offerbar: $('offerbar'), allyBadge: $('allyBadge'), chatBadge: $('chatBadge'),
+      picker: $('picker'), hackbox: $('hackbox'), spectator: $('spectator'), holdbar: $('holdbar'), wavebar: $('wavebar'), superBtn: $('superBtn'), title: $('title'), steerbar: $('steerbar'), offerbar: $('offerbar'), allyBadge: $('allyBadge'), chatBadge: $('chatBadge'), lasso: $('lasso'), multiBtn: $('multiBtn'), multiBadge: $('multiBadge'), deployBtn: $('deployBtn'), deployBadge: $('deployBadge'),
     };
     this.mmBase = this.m.world.minimapImage(200);
     this.fogCanvas = document.createElement('canvas');
@@ -192,6 +195,14 @@ export class HUD {
     });
     this.ctrl.addEventListener('selection', () => this.renderSel(true));
     this.ctrl.addEventListener('mode', () => this.renderMode());
+    this.ctrl.addEventListener('multi', () => this.renderMode());
+    this.ctrl.addEventListener('box', (e) => {
+      const b = e.detail, el = this.el.lasso;
+      el.hidden = !b;
+      if (!b) return;
+      const hud = el.parentElement, r = hud.getBoundingClientRect(), z = r.width / hud.offsetWidth || 1;
+      Object.assign(el.style, { left: `${(Math.min(b.x0, b.x1) - r.left) / z}px`, top: `${(Math.min(b.y0, b.y1) - r.top) / z}px`, width: `${Math.abs(b.x1 - b.x0) / z}px`, height: `${Math.abs(b.y1 - b.y0) / z}px` });
+    });
     this.ctrl.addEventListener('pick-weapon', (e) => this.renderPicker(e.detail));
     this.ctrl.addEventListener('toast', (e) => this.toast(e.detail));
     this.ctrl.addEventListener('launched', (e) => {
@@ -323,7 +334,7 @@ export class HUD {
       }
       case 'firesuper': this.ctrl.fireSuper(); break;
       case 'wave': if (this.waveAt) this.rig.jumpTo(this.waveAt.x, this.waveAt.z, 150); break;
-      case 'army': ctrl.selectArmy(); if (!ctrl.selection.size) this.toast({ text: 'No combat units yet', kind: 'info' }); break;
+      case 'army': ctrl.setMulti(false); ctrl.selectArmy(); if (!ctrl.selection.size) this.toast({ text: 'No combat units yet', kind: 'info' }); break;
       case 'home': { const c = m.get(m.local.capitolId); if (c) this.rig.jumpTo(c.x, c.z); break; }
       case 'pause': this.pauseModal(); break;
       case 'deselect': ctrl.clearSelection(); break;
@@ -353,6 +364,25 @@ export class HUD {
         if (r && r.ok === false && r.reason) this.toast({ text: r.reason, kind: 'warn' });
         break;
       }
+      case 'deploy': {
+        // parked on this base (all, or one kind), the selected ones, or every parked aircraft
+        const base = d.id ? m.get(+d.id) : null;
+        let list = base ? m.parkedAt(base) : ctrl.ownUnits().filter((u) => u.domain === 'air' && u.landed);
+        if (base && d.def) list = list.filter((u) => u.defId === d.def);
+        if (!base && !list.length) list = this.parked();
+        const ready = list.filter((u) => u.fuel >= u.maxFuel * 0.35).map((u) => u.id);
+        const r = m.deployAir(m.local.index, list.map((u) => u.id));
+        toastIf(r);
+        if (r?.ok === false || !ready.length) break;
+        ctrl.setMulti(false);
+        ctrl.select(ready);
+        break;
+      }
+      case 'multi': ctrl.setMulti(!ctrl.multi); break;
+      case 'multi-done': ctrl.setMulti(false); break;
+      case 'multi-clear': ctrl.clearSelection(); break;
+      case 'kind': ctrl.toggleKind(d.def); break;
+      case 'dropkind': ctrl.select(ctrl.ownSelected().filter((e) => e.defId !== d.def).map((e) => e.id)); break;
       case 'hackans': {
         const h = m.local.hack;
         if (!h) break;
@@ -456,6 +486,7 @@ export class HUD {
       this.renderHold();
       this.renderWave();
       this.renderSuper();
+      this.renderDeploy();
       const hs = this.m.getHotspots();
       this.el.hotBadge.hidden = !hs.length;
       this.el.hotBadge.textContent = hs.length;
@@ -615,6 +646,7 @@ export class HUD {
   renderSel(force) {
     const sel = this.ctrl.selected();
     const box = this.el.sel;
+    if (this.ctrl.multi) { this.renderKinds(box, sel, force); return; }
     if (!sel.length) { box.hidden = true; this.selSig = ''; this.el.camfab.hidden = true; return; }
     box.hidden = false;
     this.el.camfab.hidden = !!this.rig.follow;
@@ -626,6 +658,8 @@ export class HUD {
       sig += `|${one.constructed}|${(one.queue || []).map((q) => q.defId || q.research).join('.')}|${(one.jobs || []).join('.')}|${one.order?.buildingId}`;
       sig += `|${one.abilities.map((a) => `${a.id}${a.cd > 0}${a.locked}`).join('.')}|${one.dived}|${one.cargo?.length}|${one.flares}`;
       if (one.def.airCap) sig += `|air${this.m.airOnBoard(one)}`;
+      if (one.def.airbase && one.owner === p.index) sig += `|pk${this.m.parkedAt(one).map((u) => `${u.defId}${u.fuel >= u.maxFuel * 0.35 ? 1 : 0}`).join('.')}`;
+      if (one.domain === 'air') sig += `|ld${!!one.landed}`;
       if (one.def.builder) sig += `|b${this.m.buildingCount(p.index)}`;
       if (one.def.produces || one.def.launches) sig += `|u${this.m.unitCount(p.index)}/${this.m.unitCap(p.index)}`;
       if (one.defId === 'gas_rig') sig += `|g${Math.floor(one.gas || 0)}`;
@@ -644,6 +678,30 @@ export class HUD {
     this.refreshSel(one);
   }
 
+  // Our aircraft standing on an airbase, carrier or capitol.
+  parked() { const L = this.m.local.index; return [...this.m.entities.values()].filter((e) => e.owner === L && e.landed && !e.dead); }
+
+  // Multi-select: every kind of unit we have, with how many of them are in the group.
+  renderKinds(box, sel, force) {
+    const L = this.m.local.index, all = new Map(), inn = new Map();
+    for (const e of this.m.entities.values()) if (e.owner === L && e.kind === 'unit' && !e.carrier && !e.drop) all.set(e.defId, (all.get(e.defId) || 0) + 1);
+    for (const e of sel) inn.set(e.defId, (inn.get(e.defId) || 0) + 1);
+    this.el.camfab.hidden = true;
+    box.hidden = false;
+    const ids = Object.keys(UNITS).filter((id) => all.has(id)), sig = `multi|${ids.map((id) => `${id}${inn.get(id) || 0}/${all.get(id)}`).join('|')}`;
+    if (!force && sig === this.selSig) return;
+    this.selSig = sig;
+    const n = sel.length;
+    this.el.multiBadge.hidden = !n; this.el.multiBadge.textContent = n > 99 ? '99+' : n;
+    const top = box.querySelector('.kinds')?.scrollTop || 0;
+    box.innerHTML = `<div class="sel-head">
+        <div><b>${n ? `${n} selected` : 'Pick your units'}</b><small>Tap units or drag a box on the map, or add whole kinds here</small></div>
+        ${n ? '<button class="btn sm" data-act="multi-clear">Clear</button>' : ''}<button class="btn primary sm" data-act="multi-done">Done</button>
+      </div>
+      <div class="tiles kinds">${ids.map((id) => { const k = inn.get(id) || 0; return `<button class="tile kind ${k ? 'on' : ''}" data-act="kind" data-def="${id}" title="${esc(UNITS[id].name)}" aria-pressed="${k > 0}">${icon(id)}<b>${esc(SHORT[id] || UNITS[id].name)}</b><small class="price">${k}/${all.get(id)}</small></button>`; }).join('') || '<p class="hint">No units yet</p>'}</div>`;
+    const list = box.querySelector('.kinds'); if (list) list.scrollTop = top;
+  }
+
   refreshSel(one) {
     if (!one) return;
     const box = this.el.sel;
@@ -657,7 +715,7 @@ export class HUD {
     const fuel = box.querySelector('.bar.fuel i');
     if (fuel) {
       fuel.style.width = `${(one.fuel / one.maxFuel) * 100}%`;
-      box.querySelector('.bar.fuel span').textContent = one.landed ? 'Refuelling and rearming' : `Fuel ${Math.round(one.fuel)}s${one.maxFlares ? ` · Flares ${one.flares}/${one.maxFlares}` : ''}`;
+      box.querySelector('.bar.fuel span').textContent = one.landed ? (one.fuel < one.maxFuel ? 'Refuelling and rearming' : 'Parked and ready: press Deploy to take off') : `Fuel ${Math.round(one.fuel)}s${one.maxFlares ? ` · Flares ${one.flares}/${one.maxFlares}` : ''}`;
     }
     box.querySelectorAll('.qchip').forEach((c) => {
       const q = one.queue?.[+c.dataset.i];
@@ -710,7 +768,8 @@ export class HUD {
     return `<button class="act sq ${md === 'move' ? 'on' : ''}" data-act="order" data-kind="move" title="Move: tap the destination">${icon('move')}<span><b>Move</b></span></button>
       ${fighting ? `<button class="act sq ${md === 'attack' ? 'on' : ''}" data-act="order" data-kind="attack" title="Attack: tap an enemy or an area. Launchers and submarines fire their missiles">${icon('attack')}<span><b>Attack</b></span></button>` : ''}
       <button class="act sq ${md === 'patrol' ? 'on' : ''}" data-act="order" data-kind="patrol" title="Patrol: loops between here and the point you tap until you give another order">${icon('patrol')}<span><b>Patrol</b></span></button>
-      ${air ? `<button class="act sq" data-act="recall" title="Back to the nearest airbase or carrier with room, and stay parked to save fuel">${icon('recall')}<span><b>Base</b></span></button>` : ''}
+      ${units.some((u) => u.landed) ? `<button class="act sq" data-act="deploy" title="Take off again and wait for orders">${icon('deploy')}<span><b>Deploy</b></span></button>` : ''}
+      ${air && units.some((u) => u.domain === 'air' && !u.landed) ? `<button class="act sq" data-act="recall" title="Back to the nearest airbase or carrier with room, and stay parked to save fuel">${icon('recall')}<span><b>Base</b></span></button>` : ''}
       <button class="act sq" data-act="stop" title="Stop">${icon('stop')}<span><b>Stop</b></span></button>`;
   }
 
@@ -786,6 +845,7 @@ export class HUD {
       h += `<div class="grid-title">Build at sea <small>${p.gasFound?.size ? 'Tap a gas field you found' : 'Find gas first: bubbles at sea'}</small></div><div class="tiles">`;
       h += `<button class="tile ${ok && p.gasFound?.size ? '' : 'poor'}" data-act="place" data-def="gas_rig" title="${esc(tip)}" aria-label="${esc(tip)}">${icon('gas_rig')}<b>Gas rig</b><small class="price">${shortCost(b.cost)}</small></button></div>`;
     }
+    if (d.airbase && (e.kind === 'unit' || e.constructed)) h += this.hangar(e);
     const produces = e.kind === 'building' ? d.produces : d.launches;
     if (produces && (e.kind === 'unit' || e.constructed)) {
       const nu = this.m.unitCount(p.index), cap = this.m.unitCap(p.index);
@@ -821,6 +881,18 @@ export class HUD {
     return h;
   }
 
+  // Aircraft parked on a base: tap a kind to send it up again.
+  hangar(e) {
+    const list = this.m.parkedAt(e);
+    if (!list.length) return '';
+    const kinds = new Map();
+    for (const u of list) { const k = kinds.get(u.defId) || { n: 0, ready: 0 }; k.n++; if (u.fuel >= u.maxFuel * 0.35) k.ready++; kinds.set(u.defId, k); }
+    return `<div class="grid-title">Parked aircraft <small>Tap to deploy them again</small></div><div class="tiles">
+      ${kinds.size > 1 || list.length > 1 ? `<button class="tile go" data-act="deploy" data-id="${e.id}" title="Every aircraft parked here takes off">${icon('deploy')}<b>Deploy all</b><small class="price">${list.length}</small></button>` : ''}
+      ${[...kinds].map(([id, k]) => `<button class="tile go ${k.ready ? '' : 'poor'}" data-act="deploy" data-id="${e.id}" data-def="${id}" title="${esc(`${UNITS[id].name}: ${k.ready ? 'take off again' : 'still refuelling'}`)}">${icon(id)}<b>${esc(SHORT[id] || UNITS[id].name)}</b><small class="price">${k.ready ? `×${k.n}` : 'Refuelling'}</small></button>`).join('')}
+    </div>`;
+  }
+
   multi(sel) {
     const own = sel.filter((e) => e.owner === this.m.local.index);
     const units = own.filter((e) => e.kind === 'unit');
@@ -830,9 +902,10 @@ export class HUD {
         <div><b>${sel.length} selected</b><small>Tap the ground to move, an enemy to attack</small></div>
         <button class="ibtn x" data-act="deselect" aria-label="Close">${icon('close')}</button>
       </div>
-      <div class="chips">${Object.entries(counts).map(([id, n]) => `<button class="chip" data-act="seltype" data-def="${id}">${n}× ${esc((UNITS[id] || BUILDINGS[id]).name)}</button>`).join('')}</div>
+      <div class="chips">${Object.entries(counts).map(([id, n]) => `<span class="chip two"><button data-act="seltype" data-def="${id}" title="Select only these">${icon(id)}${n}× ${esc((UNITS[id] || BUILDINGS[id]).name)}</button>${Object.keys(counts).length > 1 ? `<button class="mini" data-act="dropkind" data-def="${id}" aria-label="Take out of the group" title="Take out of the group">${icon('close')}</button>` : ''}</span>`).join('')}</div>
       <div class="acts">
         ${units.length ? this.orderBtns(units) : ''}
+        <button class="act sq" data-act="multi" title="Multi-select: add or remove units">${icon('multi')}<span><b>Add</b></span></button>
         <button class="act sq ${this.planner.active ? 'on' : ''}" data-act="planmode">${icon('plan')}<span><b>${this.planner.active ? 'Planning' : 'Plan'}</b></span></button>
       </div>`;
   }
@@ -927,6 +1000,16 @@ export class HUD {
     this.ctrl.beginSuper(m.supers.def(m.local.index));
   }
 
+  // Shown only while aircraft are parked; the badge counts them.
+  renderDeploy() {
+    const n = this.spectating ? 0 : this.parked().length;
+    if (n === this.parkedN) return;
+    this.parkedN = n;
+    this.el.deployBtn.hidden = !n;
+    this.el.deployBadge.hidden = !n;
+    this.el.deployBadge.textContent = n;
+  }
+
   // The button on the rail fills up, glows light blue when it is ready, and
   // tells the player once.
   renderSuper() {
@@ -1007,6 +1090,15 @@ export class HUD {
   renderMode() {
     const md = this.ctrl.mode;
     const bar = this.el.modebar;
+    this.el.multiBtn?.classList.toggle('picking', this.ctrl.multi);
+    if (!this.ctrl.multi && this.el.multiBadge) this.el.multiBadge.hidden = true;
+    if (!md && this.ctrl.multi) {
+      bar.hidden = false;
+      bar.className = 'modebar multi';
+      bar.innerHTML = `<span class="mi">${icon('multi')}</span><span class="mt">Tap units or drag a box around them</span><button class="btn primary sm" data-act="multi-done">Done</button>`;
+      this.renderSel(true);
+      return;
+    }
     if (!md) { bar.hidden = true; this.renderSel(true); return; }
     bar.hidden = false;
     const salvo = md.type === 'ability' && md.ab.salvo > 1 && !this.planner.active;

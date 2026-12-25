@@ -33,7 +33,7 @@ export const GUIDE = {
     good: ['army_base', 'sam_site', 'soldiers'], with: ['drone', 'tank'], bad: ['apc', 'helicopter', 'fighter'],
   },
   repair_medic: {
-    how: ['Park it just behind the front: it repairs vehicles and treats soldiers around it.', 'Pull damaged tanks back to it instead of losing them.', 'It has no weapon, so keep it covered.'],
+    how: ['Leave it just behind the front without orders: it repairs vehicles and treats soldiers in a wide circle, and drives to damaged units by itself.', 'It does not drive into enemy fire, so pull damaged tanks back a little.', 'It has no weapon, so keep it covered.'],
     with: ['tank', 'soldiers', 'aa_gun'], bad: ['soldiers', 'drone', 'rocket_artillery'],
   },
   missile_launcher: {
@@ -59,7 +59,7 @@ export const GUIDE = {
     good: ['carrier', 'destroyer', 'missile_base'], with: ['enrichment', 'destroyer'], bad: ['destroyer', 'submarine'],
   },
   supply_ship: {
-    how: ['Ships around it are repaired and resupplied: keep it in the middle of the fleet.', 'It also builds gas rigs. Find the bubbles on the sea with a ship or an aircraft first.', 'It has no weapon.'],
+    how: ['It repairs and resupplies ships in a wide circle and sails to damaged ones by itself: keep it behind the fleet.', 'It also builds gas rigs. Find the bubbles on the sea with a ship or an aircraft first.', 'It has no weapon.'],
     with: ['carrier', 'destroyer', 'gas_ship'], bad: ['corvette', 'submarine', 'fighter'],
   },
   corvette: {
@@ -109,7 +109,7 @@ export const GUIDE = {
     good: ['builder', 'missile_base', 'soldiers'], with: ['rocket_artillery', 'missile_launcher'], bad: ['aa_gun', 'fighter', 'sam_site'],
   },
   stealth_bomber: {
-    how: ['Radar hardly sees it. It flies over the target and drops 5 heavy bombs in a row.', 'Bomb the radar first, then the SAM batteries, then everything else.', 'Nuclear nations can load the atomic bomb or, twice as strong as a nuclear missile, the hydrogen bomb.'],
+    how: ['Radar hardly sees it. It flies over the target and drops 5 heavy bombs in a row.', 'It drops a nuclear bomb from high up on a parachute and turns for home at full speed: it gets away in time.', 'Bomb the radar first, then the SAM batteries, then everything else.', 'Nuclear nations can load the atomic bomb or, twice as strong as a nuclear missile, the hydrogen bomb.'],
     good: ['radar', 'sam_site', 'missile_base', 'capitol'], with: ['tanker', 'enrichment'], bad: ['fighter', 'aa_gun'],
   },
 
@@ -151,7 +151,7 @@ export const GUIDE = {
     with: ['farm_water', 'stadium'], bad: ['rocket_artillery', 'missile_launcher'],
   },
   complex: {
-    how: ['Homes for 40 on the space of one building: best once you are close to the limit of 50 buildings.', 'It is strong, but expensive to lose.'],
+    how: ['Homes for 40 on the space of one building: best once you are close to the limit of 70 buildings.', 'It is strong, but expensive to lose.'],
     with: ['farm_water', 'power_plant'], bad: ['missile_launcher', 'stealth_bomber'],
   },
   army_base: {
@@ -167,7 +167,7 @@ export const GUIDE = {
     with: ['oil_derrick', 'gas_rig'], bad: ['carrier', 'submarine', 'rocket_artillery'],
   },
   airbase: {
-    how: ['Builds aircraft, and every aircraft returns here for fuel, ammunition and flares.', 'Protect it with a SAM battery: a lost airbase leaves your aircraft without a home.', 'Recall air on the left brings them all back.'],
+    how: ['Builds aircraft, and every aircraft returns here for fuel, ammunition and flares.', 'Protect it with a SAM battery: a lost airbase leaves your aircraft without a home.', 'Recall air on the left brings them all back. Deploy air sends them up again; you can also tap the aircraft parked here one kind at a time.'],
     with: ['sam_site', 'radar', 'oil_derrick'], bad: ['missile_launcher', 'rocket_artillery', 'stealth_bomber'],
   },
   radar: {
@@ -212,8 +212,9 @@ export const GUIDE = {
 export const TOPICS = [
   { id: 'control', icon: 'move', title: 'Moving and fighting', items: [
     '<b>Tap a unit</b> to select it. Tap the ground to move, tap an enemy to attack. Double-tap, or <b>All</b>, selects every unit of that type.',
+    '<b>Select</b> (left rail) puts units of different kinds in one group: tap them one by one, drag a box around them, or add whole kinds from the list. Tap a unit again to take it out, then press <b>Done</b> and give the order.',
     '<b>Attack</b> sends units fighting through an area: they engage anything on the way. Launchers and submarines fire their missiles; when units can attack in more than one way you pick the weapon. <b>Patrol</b> loops until you give another order.',
-    '<b>Full attack</b> (left rail) sends every unit and fires every launcher and missile base at one target. <b>Recall air</b> parks aircraft at the nearest airbase or carrier to save fuel.',
+    '<b>Full attack</b> (left rail) sends every unit and fires every launcher and missile base at one target. <b>Recall air</b> parks aircraft at the nearest airbase or carrier to save fuel, and <b>Deploy air</b> sends the parked ones up again, ready for your orders.',
     '<b>Plan</b> queues a coordinated operation, then launch it with <b>Command</b>. Destroy every enemy <b>capitol</b> and the nation must surrender or fight on to its last unit.',
     '<b>The 360° button</b> in the corner follows your selected unit. Drag to orbit.',
   ] },
@@ -226,7 +227,7 @@ export const TOPICS = [
     '<b>Demolish</b> any building except a capitol. Its rubble stays until a builder clears it, recovering 70% of the cost. Build up to 3 <b>capitols</b>, well apart, so the government survives if one falls.',
   ] },
   { id: 'people', icon: 'nation', title: 'People and research', items: [
-    '<b>Population</b>: every unit counts, from a soldier squad to an aircraft carrier. The capitol has homes for 60, each house 10 and each residential complex 40, up to 200. The top bar shows population and buildings against their limits (50 buildings per nation). Losing homes frustrates your people.',
+    '<b>Population</b>: every unit counts, from a soldier squad to an aircraft carrier. The capitol has homes for 60, each house 10 and each residential complex 40, up to 200. The top bar shows population and buildings against their limits (70 buildings per nation). Losing homes frustrates your people.',
     '<b>Stability</b> falls with hunger, blackouts and heavy losses. Low stability means fewer taxes. Food, water, power and a stadium bring it back.',
     '<b>Universities and hospitals</b> research upgrades. Universities can also <b>Hack</b> a rival: answer correctly to cut their power and blind their air defence for a minute.',
   ] },
@@ -235,15 +236,16 @@ export const TOPICS = [
     '<b>Salvos</b>: before firing, set how many missiles to launch with − and +, tap one or more targets, then press Fire.',
     '<b>Reloading</b>: every launcher needs 3 minutes for its next ballistic missile, 5 for hypersonic missiles and 10 for a MIRV.',
     '<b>Nuclear missiles</b> need enriched uranium (uranium mine, then enrichment plant) and each launcher fires one every 30 minutes. It takes <b>3 ABMs launched together</b> to stop one: only the third hit destroys it. A stealth bomber can carry an <b>atomic bomb</b> or a <b>hydrogen bomb</b>.',
+    '<b>Clearing the area</b>: as soon as a nuclear weapon or a super weapon is on its way, units and ships in danger leave as fast as they can, on both sides. They come back when it is safe. An order from you always comes first, and buildings cannot run.',
     '<b>Layers</b>: anti-aircraft vehicles stop what flies low, SAM batteries stop aircraft and cruise missiles, ABM batteries stop ballistic missiles. You need all three.',
     '<b>Sea mines</b>: a corvette lays mines along a course you set (only you see it): tap a start point and an end point, drag the 5 points between them to bend the line, then Apply. It replaces mines that go off. Minesweepers find and clear enemy mines for $400 each.',
   ] },
   { id: 'world', icon: 'wx-storm', title: 'Land, weather and waves', items: [
     '<b>Every battle has its own land</b>: lands across the sea, island chains, one great continent, an inland sea, two lands along a strait, or one shared land with no sea at all. More players means a bigger map.',
-    '<b>Seasons</b> change every 7 minutes. Spring fills the wells, autumn brings the biggest harvest, winter the smallest.',
+    '<b>Seasons</b>: each one arrives with its own weather, followed by 10 calm minutes. Spring fills the wells, autumn brings the biggest harvest, winter the smallest.',
     '<b>Weather</b>: rain makes mud, storms slow ships and aircraft and lightning strikes, heat waves wear out soldiers, snow slows vehicles, fog halves what everyone sees. Tap the weather in the top bar for what it does now and what comes next.',
-    '<b>The land takes damage</b>: missiles and bombs dig craters, wear mountains down until they are flat, and push the beach back. A building on ground that slides into the sea is lost.',
-    '<b>Tsunami</b>: heavy missiles that hit the sea, one after the other or one nuclear missile, raise a wave. It floods low land, wrecks what stands on the beach and batters ships. When the warning sounds, move units to high ground and ships out of its way.',
+    '<b>The land takes damage</b>: every weapon marks the ground by its power. Missiles and bombs dig craters, wear mountains down until they are flat, and push the beach back. At sea they throw up a column of water and rings of waves that rock the ships. A building on ground that slides into the sea is lost.',
+    '<b>Tsunami</b>: heavy missiles that hit the sea, one after the other or one nuclear missile, raise a wave. It floods low land, wrecks what stands on the beach, and lifts, turns and carries ships away with it. When the warning sounds, move units to high ground and ships out of its way.',
   ] },
   { id: 'supers', icon: 'super', title: 'Super weapons', supers: true, items: [
     '<b>Every nation has one super weapon</b>, and it works once in a match. It needs 5,000 each of water, food, oil and minerals.',

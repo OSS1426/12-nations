@@ -29,12 +29,20 @@ export class CameraRig {
 
   setStrategy() {
     const c = this.controls;
-    c.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
-    c.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
+    c.mouseButtons = { LEFT: this.selecting ? null : THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+    c.touches = { ONE: this.selecting ? null : THREE.TOUCH.PAN, TWO: this.selecting ? THREE.TOUCH.DOLLY_PAN : THREE.TOUCH.DOLLY_ROTATE };
     c.minDistance = 30;
     c.maxDistance = Math.max(460, Math.min(620, HALF * 1.05));
     c.minPolarAngle = 0.2;
     c.maxPolarAngle = 1.32;
+  }
+
+  // While units are being picked, dragging draws a box around them instead of
+  // moving the map; two fingers still move and zoom.
+  setSelecting(on) {
+    this.selecting = on;
+    if (on) this.stopFollow();
+    if (!this.follow) this.setStrategy();
   }
 
   setOrbit() {

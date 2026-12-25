@@ -217,7 +217,7 @@ export class Drill extends Tutorial {
 
   _s_heal() {
     const sea = this.def.domain === 'sea', id = sea ? 'destroyer' : 'tank';
-    return { title: 'Repair', text: sea ? 'A damaged ship waits nearby. Sail next to it: ships around you are repaired by themselves.' : 'A damaged tank waits nearby. Drive next to it: everything on land around you is repaired by itself.',
+    return { title: 'Repair', text: sea ? 'A damaged ship waits nearby. Sail closer, or just wait: ships around you are repaired by themselves, and without orders you sail to damaged ones on your own.' : 'A damaged tank waits nearby. Drive closer, or just wait: everything on land around you is repaired by itself, and without orders you drive to damaged units on your own.',
       start: () => { const e = this.unit(id, 5); e.hp = e.maxHp * 0.35; this.ill = e; this.look = e; },
       check: () => this.gone(this.ill) || this.ill.hp > this.ill.maxHp * 0.6 };
   }
@@ -232,6 +232,12 @@ export class Drill extends Tutorial {
     return { title: 'Send it home', text: `Press ${press('recall', 'Base')}: it lands, refuels, rearms and stays parked. Aircraft low on fuel fly home by themselves.`, glow: '[data-act="recall"]',
       start: () => { this.look = null; const e = this.hero(); if (!this.selected((x) => x.id === e.id)) this.pick(e); },
       check: () => { const e = this.hero(); return !!e.landed || e.order?.type === 'rtb'; } };
+  }
+
+  _s_deploy() {
+    return { title: 'Up again', text: `Once it has landed, press ${press('deploy', 'Deploy')}: it takes off and waits for your orders. <b>Deploy air</b> on the left does it for all parked aircraft.`, glow: '[data-act="deploy"]',
+      start: () => { this.look = null; const e = this.hero(); this.base = this.m.time; if (!this.selected((x) => x.id === e.id)) this.pick(e); },
+      check: () => { const e = this.hero(); if (e.landed || e.order?.type === 'rtb') this.parked = true; return !!this.parked && !e.landed && e.order?.type !== 'rtb'; } };
   }
 
   _s_refuel() {
@@ -453,6 +459,8 @@ export class Drill extends Tutorial {
       { title: 'Plan an attack', text: 'You have an army: tanks, rocket launchers, anti-aircraft, a medic and helicopters. Together they beat a much larger force that comes one by one.', next: true,
         start: () => { ['tank', 'tank', 'tank', 'rocket_artillery', 'rocket_artillery', 'aa_gun', 'repair_medic', 'helicopter', 'helicopter'].forEach((id, k) => army.push(this.unit(id, k - 4).id)); const e = this.m.get(army[0]); this.rig.jumpTo(e.x, e.z, 120); } },
       { title: 'The whole army', text: `Press ${press('army', 'Army')} on the left: every fighting unit is selected.`, glow: '[data-act="army"]', check: () => this.ctrl.selection.size >= 5 },
+      { title: 'Pick your own group', text: `Press ${press('multi', 'Select')} on the left. ${T('Tap', 'Click')} units of different kinds, drag a box around them, or add whole kinds from the list. Then press <b>Done</b>.`, glow: '#multiBtn, [data-act="multi-done"]',
+        start: () => { this.ctrl.clearSelection(); this.picked = false; }, check: () => { if (this.ctrl.multi) this.picked = true; return !!this.picked && !this.ctrl.multi && this.ctrl.selection.size >= 2; } },
       { title: 'Advance together', text: `Enemy targets are marked. Press ${press('attack', 'Attack')} and ${tapWord} the ground near them: the army fights everything it meets on the way.`, glow: '[data-act="order"][data-kind="attack"]',
         start: () => { const e = this.m.get(army[0]) || this.hero() || this.local.home; this.ts = [this.target('g', e, 46), this.target('g', e, 56, 'soldiers')]; },
         check: () => this.ts.every((t) => this.gone(t)) },
@@ -463,6 +471,8 @@ export class Drill extends Tutorial {
         start: () => { if (this.hud.planner.active) this.hud.planner.toggle(false); if (this.hud.panel) this.hud.togglePanel(null); const e = this.m.get(army[0]) || this.local.home; this.ts = [this.target('g', e, 52, 'tank')]; }, check: () => this.gone(this.ts[0]) },
       { title: 'Bring them home', text: `Press ${press('recall', 'Recall air')} on the left. All aircraft land at the nearest airbase or carrier and save fuel.`, glow: '.rail [data-act="recall"]',
         start: () => { this.look = null; }, check: () => this.mine((e) => e.domain === 'air' && (e.landed || e.order?.type === 'rtb')).length > 0 },
+      { title: 'And up again', text: `Once they are parked, ${press('deploy', 'Deploy air')} appears on the left. Press it: they take off and wait for your orders.`, glow: '#deployBtn',
+        start: () => { this.parked = false; }, check: () => { const air = this.mine((e) => e.domain === 'air'); if (air.some((e) => e.landed)) this.parked = true; return !air.length || (!!this.parked && air.some((e) => !e.landed && e.order?.type !== 'rtb')); } },
     ];
   }
 
@@ -503,6 +513,6 @@ export class Drill extends Tutorial {
 }
 const SPECIAL = {
   repair_medic: ['heal'], supply_ship: ['heal', 'rig'], gas_ship: ['haul'], minesweeper: ['sweep'],
-  drone: ['ram'], drone_boat: ['ram'], tanker: ['refuel'], aewc: ['scan'], fighter: ['recall'],
+  drone: ['ram'], drone_boat: ['ram'], tanker: ['refuel'], aewc: ['scan'], fighter: ['recall', 'deploy'],
   carrier: ['deck'], landing_ship: ['board', 'land'],
 };

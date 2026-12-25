@@ -41,7 +41,8 @@ export class Controller extends EventTarget {
     this.planner = planner;
     this.selection = new Set();
     this.mode = null;
-    this.multi = false;
+    this.multi = false; // picking units of different kinds (see setMulti)
+    this.box = null; // the box being dragged around them
     this.ray = new THREE.Raycaster();
     this.pointers = new Map();
     this.lastTap = { t: 0, id: null };
@@ -79,19 +80,22 @@ export class Controller extends EventTarget {
     window.removeEventListener('keydown', this._on.key);
     window.removeEventListener('pointerdown', this._on.grab, true);
     this.cancelMode();
+    this.setMulti(false);
     this.m.root.remove(this.marks, this.rings, this.lines);
   }
 
   _down(e) {
     if (this.steering) this.steerAt = this.ndc(e);
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now(), button: e.button, moved: false });
-    if (this.pointers.size > 1) for (const p of this.pointers.values()) p.moved = true;
+    if (this.pointers.size > 1) { for (const p of this.pointers.values()) p.moved = true; this._box(null); }
+    else if (this.multi && !this.mode && e.button === 0) this.box = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, on: false };
   }
 
   _move(e) {
     const p = this.pointers.get(e.pointerId);
     if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 9) p.moved = true;
     if (this.steering) { this.steerAt = this.ndc(e); return; }
+    if (this.box && p?.moved) { this._box({ ...this.box, x1: e.clientX, y1: e.clientY, on: true }); return; }
     if (this.mode && e.pointerType === 'mouse') {
       const g = this.pickGround(this.ndc(e));
       if (g) this._hover(g);
@@ -101,6 +105,8 @@ export class Controller extends EventTarget {
   _up(e) {
     const p = this.pointers.get(e.pointerId);
     this.pointers.delete(e.pointerId);
+    const box = this.box;
+    if (box) { this._box(null); if (box.on) { this._pickBox(box); return; } }
     if (!p || p.moved || performance.now() - p.t > 500) return;
     if (e.target !== this.dom) return;
     this.tap(this.ndc(e), { right: p.button === 2, shift: e.shiftKey });
@@ -111,9 +117,11 @@ export class Controller extends EventTarget {
     const k = e.key.toLowerCase();
     if (k === 'escape') {
       if (this.mode) this.cancelMode();
+      else if (this.multi) this.setMulti(false);
       else if (this.rig.follow) this.rig.stopFollow();
       else this.clearSelection();
     }
+    if (k === 'q' && !e.ctrlKey && !e.metaKey && !this.m.over) this.setMulti(!this.multi);
     if (!this.ownUnits().length) return;
     if (k === 'delete' || (k === 'x' && !e.ctrlKey)) this.m.stop(this.ownUnits().map((u) => u.id));
     if (k === 'a' && e.shiftKey) this.beginOrder('attack');
@@ -164,6 +172,17 @@ export class Controller extends EventTarget {
     const ent = this.pickEntity(ndc);
     const own = this.ownSelected();
     const L = this.m.local.index;
+    if (this.multi && !right) {
+      if (ent?.owner !== L) return;
+      if (ent.kind !== 'unit') { this.emit('toast', { text: 'Pick units: tap them, or drag a box around them', kind: 'info' }); return; }
+      const now = performance.now();
+      if (now - this.lastTap.t < 380 && this.lastTap.id === ent.id) {
+        for (const u of this.m.entities.values()) if (u.owner === L && u.defId === ent.defId && u.kind === 'unit' && !u.carrier) this.selection.add(u.id);
+        this.emit('selection');
+      } else this.select([ent.id], true);
+      this.lastTap = { t: now, id: ent.id };
+      return;
+    }
     if (!ent) {
       const rb = this.pickRubble(ndc);
       if (rb && rb.owner === L) {
@@ -200,7 +219,7 @@ export class Controller extends EventTarget {
         if (now - this.lastTap.t < 380 && this.lastTap.id === ent.id && ent.kind === 'unit') {
           this.selectAllOfType(ent.defId);
         } else {
-          this.select([ent.id], this.multi || shift);
+          this.select([ent.id], shift);
         }
         this.lastTap = { t: now, id: ent.id };
         return;
@@ -283,6 +302,49 @@ export class Controller extends EventTarget {
   }
 
   // ------------------------------------------------------------ selection
+  // Multi-select: every tap adds a unit of any kind or takes it out again, and
+  // dragging a box adds everything inside it. Taps give no orders until it is
+  // switched off; the group stays selected.
+  setMulti(on) {
+    if (on === this.multi) return;
+    if (on) {
+      this.cancelMode();
+      this.pendingAttack = null;
+      for (const e of this.selected()) if (e.owner !== this.m.local.index || e.kind !== 'unit') this.selection.delete(e.id);
+    }
+    this.multi = on;
+    this._box(null);
+    this.rig.setSelecting(on);
+    this.emit('multi', { on });
+    this.emit('selection');
+  }
+
+  _box(b) { if (!b && !this.box) return; this.box = b; this.emit('box', b?.on ? b : null); }
+
+  _pickBox(b) {
+    const r = this.dom.getBoundingClientRect(), L = this.m.local.index, v = new THREE.Vector3();
+    const x0 = Math.min(b.x0, b.x1), x1 = Math.max(b.x0, b.x1), y0 = Math.min(b.y0, b.y1), y1 = Math.max(b.y0, b.y1);
+    const ids = [];
+    for (const e of this.m.entities.values()) {
+      if (e.owner !== L || e.kind !== 'unit' || e.dead || e.carrier || !e.obj.visible) continue;
+      v.copy(e.obj.position).project(this.camera);
+      if (v.z > 1) continue;
+      const x = r.left + ((v.x + 1) / 2) * r.width, y = r.top + ((1 - v.y) / 2) * r.height;
+      if (x >= x0 && x <= x1 && y >= y0 && y <= y1) ids.push(e.id);
+    }
+    if (ids.length) { for (const id of ids) this.selection.add(id); this.emit('selection'); }
+    return ids.length;
+  }
+
+  // Multi-select: all units of a kind join the group, or leave it when all of
+  // them are in it already.
+  toggleKind(defId) {
+    const L = this.m.local.index, all = [...this.m.entities.values()].filter((u) => u.owner === L && u.defId === defId && u.kind === 'unit' && !u.carrier);
+    const out = all.every((u) => this.selection.has(u.id));
+    for (const u of all) if (out) this.selection.delete(u.id); else this.selection.add(u.id);
+    this.emit('selection');
+  }
+
   select(ids, add = false) {
     if (!add) this.selection.clear();
     for (const id of ids) {
@@ -323,8 +385,10 @@ export class Controller extends EventTarget {
   }
 
   // ------------------------------------------------------------ modes
+  // (each of them ends the picking of units: the group is complete)
   beginOrder(kind) {
     if (!this.ownUnits().length) return;
+    this.setMulti(false);
     this.cancelMode();
     this.mode = { type: 'order', order: kind };
     this.emit('mode');
@@ -332,12 +396,14 @@ export class Controller extends EventTarget {
 
   // Full attack: the next tap picks the target for every capable unit and launcher.
   beginFullAttack() {
+    this.setMulti(false);
     this.cancelMode();
     this.mode = { type: 'full' };
     this.emit('mode');
   }
 
   beginPlacement(defId, builderId) {
+    this.setMulti(false);
     this.cancelMode();
     const ghost = getGhost(defId, ghostOk);
     ghost.visible = false;
@@ -353,6 +419,7 @@ export class Controller extends EventTarget {
   }
 
   beginAbility(entityId, abilityId) {
+    this.setMulti(false);
     this.cancelMode();
     const e = this.m.get(entityId);
     const ab = this.m.abilityFor(e, abilityId);
@@ -397,6 +464,7 @@ export class Controller extends EventTarget {
 
   // The super weapon: tap to set the aim (tap again to move it), then Fire.
   beginSuper(def) {
+    this.setMulti(false);
     this.cancelMode();
     const L = this.m.local.index;
     const mat = (o) => new THREE.MeshBasicMaterial({ color: def.color, transparent: true, opacity: o, depthWrite: false, depthTest: false, side: THREE.DoubleSide });

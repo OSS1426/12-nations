@@ -790,7 +790,7 @@ export class Menus {
           ${this.statBars(sel)}
         </div>
         <div class="levels" role="group" aria-label="Difficulty">
-          ${[['easy', 'Easy', 'Land and air attacks'], ['normal', 'Normal', 'Also attacks by sea'], ['hard', 'Hard', 'Every means possible']].map(([v, n, t]) => `<button class="lvl-btn ${s.level === v ? 'on' : ''}" data-go="level" data-v="${v}" title="${t}"><b>${n}</b><small>${t}</small></button>`).join('')}
+          ${[['easy', 'Easy', 'One attack at a time'], ['normal', 'Normal', 'Land, sea and air, adapts to you'], ['hard', 'Hard', 'Attacks from all sides, never gives up']].map(([v, n, t]) => `<button class="lvl-btn ${s.level === v ? 'on' : ''}" data-go="level" data-v="${v}" title="${t}"><b>${n}</b><small>${t}</small></button>`).join('')}
         </div>
         <button class="btn primary big" data-go="deploy">Deploy ${icon('play')}</button>
       </div>` : '<div class="detail empty"><p>Pick a nation to command. The computer will choose its own.</p></div>';

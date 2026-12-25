@@ -1,18 +1,26 @@
 // What missiles and bombs do to the land: craters, mountains that crumble a
 // little more with every hit, and shores that give way to the sea.
 
-// Crater radius and power (0 to 1) of each weapon that digs.
+// What each weapon that digs leaves behind at its usual damage `d`: the
+// crater's radius r in metres and its power p (0 to 1: how deep, how much of
+// a mountain or a shore it takes). More damage digs a wider hole.
 export const DIGS = {
-  ballistic: { r: 5.6, p: 0.45 }, warhead: { r: 4.8, p: 0.4 }, hpm: { r: 4.6, p: 0.5 },
-  cruise: { r: 3.3, p: 0.25 }, bomb: { r: 3.4, p: 0.25 },
+  ballistic: { r: 10.5, p: 0.55, d: 650 }, warhead: { r: 8.6, p: 0.45, d: 520 }, hpm: { r: 8.8, p: 0.6, d: 563 },
+  cruise: { r: 6.4, p: 0.35, d: 250 }, bomb: { r: 6, p: 0.35, d: 300 }, torpedo: { r: 5.4, p: 0.35, d: 420 },
 };
+
+// The crater of one hit, or null for weapons that only scorch the ground.
+export function holeOf(kind, dmg) {
+  const h = DIGS[kind];
+  return h ? { r: h.r * Math.max(0.75, Math.min(1.4, Math.cbrt(dmg / h.d))), p: h.p } : null;
+}
 
 // The host digs; every other player and every save gets the same change.
 export function strikeGround(m, x, z, r, p) {
   if (m.role === 'client') return;
   const w = m.world, h = w.height(x, z);
-  if (h < -7) return; // too deep to matter
-  const reach = w._slump({ x, z, r });
+  if (h < -7 - r * 0.25) return; // too deep to matter
+  const d = { k: 'blast', x, z, r, p }, reach = w._slump(d);
   // the ground under buildings that still stand holds
   const keep = [];
   for (const e of m.entities.values()) {
@@ -20,8 +28,9 @@ export function strikeGround(m, x, z, r, p) {
     if (Math.hypot(e.x - x, e.z - z) < reach + e.radius + 5) keep.push(Math.round(e.x * 10) / 10, Math.round(e.z * 10) / 10, e.radius);
   }
   const foot = w._foot(x, z, reach).y;
-  m.dig(keep.length ? { k: 'hit', x, z, r, p, keep } : { k: 'hit', x, z, r, p });
-  if (h - foot > 5) m.effects.landslide(x, h, z, Math.min(9, r * 0.7 + (h - foot) * 0.14));
+  if (keep.length) d.keep = keep;
+  m.dig(d);
+  if (h - foot > 5) m.effects.landslide(x, h, z, Math.min(9, r * 0.45 + (h - foot) * 0.14));
 }
 
 // The ground moved: units standing in new water are saved or lost, ships leave

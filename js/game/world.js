@@ -384,19 +384,22 @@ export class World {
   // host can send it to the other players and a checkpoint can store it:
   //   { x, z, r }            a nuclear crater (battles saved before build 10)
   //   { k: 'pad', x, z, r, y } the ground levelled for a building
-  //   { k: 'hit', x, z, r, p, keep } a missile or bomb: p is its power, 0 to 1.
-  //       It digs a crater, mountains slump toward their foot a little more
-  //       with every hit, and near the shore the sea takes the hole. `keep`:
-  //       [x, z, r, ...] of buildings that still stand
+  //   { k: 'blast', x, z, r, p, keep } a missile or bomb: p is its power, 0 to 1.
+  //       It digs a crater with a raised rim and throws the earth out in rays,
+  //       mountains slump toward their foot a little more with every hit, and
+  //       near the shore the sea takes the hole. `keep`: [x, z, r, ...] of
+  //       buildings that still stand
+  //   { k: 'hit', ... } the same, smaller and flatter (build 10)
   //   { k: 'cone', x, z, r, y } a volcano grows, y high
   //   { k: 'rift', x, z, r, a, y } a crack in the ground, r long each way, y wide
   dig(d, refresh = true) {
-    const reach = d.k === 'pad' ? d.r * 1.9 + 1 : d.k === 'hit' ? this._slump(d) : d.k === 'cone' || d.k === 'rift' ? d.r * 1.15 : d.r * 1.6;
+    const hit = d.k === 'hit' || d.k === 'blast', blast = d.k === 'blast';
+    const reach = d.k === 'pad' ? d.r * 1.9 + 1 : hit ? this._slump(d) : d.k === 'cone' || d.k === 'rift' ? d.r * 1.15 : d.r * 1.6;
     const step = 2.5, H = this.vHeights;
     const i0 = Math.max(0, Math.floor((d.x - reach + HALF) / step)), i1 = Math.min(VERTS - 1, Math.ceil((d.x + reach + HALF) / step));
     const j0 = Math.max(0, Math.floor((d.z - reach + HALF) / step)), j1 = Math.min(VERTS - 1, Math.ceil((d.z + reach + HALF) / step));
     const col = this.ground?.color;
-    const foot = d.k === 'hit' ? this._foot(d.x, d.z, reach) : null;
+    const foot = hit ? this._foot(d.x, d.z, reach) : null;
     let changed = false;
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
@@ -404,7 +407,7 @@ export class World {
         if (dist > reach) continue;
         const k = j * VERTS + i, h = H[k];
         let nh = h, dark = 1;
-        if (d.k === 'hit') {
+        if (hit) {
           let free = 1;
           for (let q = 0; d.keep && q < d.keep.length; q += 3) free = Math.min(free, clamp((Math.hypot(x - d.keep[q], z - d.keep[q + 1]) - d.keep[q + 2] - 1.5) / 4, 0, 1));
           if (!free) continue;
@@ -412,7 +415,16 @@ export class World {
           // the slope comes down toward the foot of the mountain
           if (h > foot.y + 1.5) nh -= (h - foot.y) * f * (0.12 + 0.5 * d.p) * free;
           const rough = this.noise.noise(x * 0.31, z * 0.31);
-          if (dist < d.r) {
+          if (blast) {
+            // a bowl, a lip of thrown-up earth around it, and rays of burnt soil
+            const u = dist / d.r, ray = this.noise.noise(Math.cos(Math.atan2(z - d.z, x - d.x)) * 4.2 + d.x, Math.sin(Math.atan2(z - d.z, x - d.x)) * 4.2 + d.z);
+            if (u < 1) {
+              nh -= d.r * (0.25 + 0.14 * d.p) * Math.sqrt(1 - u * u) * (1 + rough * 0.2) * free;
+              dark = 0.26 + 0.34 * u * u;
+            } else dark = Math.min(1, 0.55 + 0.45 * ((u - 1) / (0.85 + ray * 0.55)) + rough * 0.08);
+            if (h > 0.8 && u > 0.72 && u < 1.75) nh += d.r * 0.17 * Math.sin((Math.PI * (u - 0.72)) / 1.03) ** 2 * (1 + ray * 0.35) * free;
+            dark = 1 - (1 - dark) * free;
+          } else if (dist < d.r) {
             nh -= d.r * (0.2 + 0.13 * d.p) * Math.sqrt(1 - (dist / d.r) ** 2) * (1 + rough * 0.25) * free;
             dark = 0.4 + 0.25 * (dist / d.r);
           } else {
@@ -420,7 +432,7 @@ export class World {
             dark = Math.min(1, 0.62 + 0.42 * ((dist - d.r) / Math.max(1, d.r * 1.1)) + rough * 0.1);
           }
           if (h > 0.9 && !foot.wet) nh = Math.max(0.78, nh); // inland, a crater stays dry
-          else nh = Math.max(Math.min(h, -1 - 5.5 * d.p), nh);
+          else nh = Math.max(Math.min(h, (blast ? -1.6 : -1) - (blast ? 6.5 : 5.5) * d.p), nh);
         } else if (d.k === 'cone') {
           const t = 1 - dist / d.r;
           if (t <= 0) continue;
@@ -450,19 +462,25 @@ export class World {
         H[k] = nh;
         if (col && dark < 1) {
           // a lowered summit loses its snow: the bare rock takes its place
-          const lift = d.k === 'hit' && h > 9 ? 0.5 * (1 - dark) : 0;
-          col.setXYZ(k, Math.max(0.02, col.getX(k) * dark - lift * 0.1), Math.max(0.02, col.getY(k) * dark - lift * 0.1), Math.max(0.02, col.getZ(k) * dark - lift * 0.1));
+          const lift = hit && h > 9 ? 0.5 * (1 - dark) : 0;
+          // and a crater shows the earth under the grass
+          const bare = blast && h > 0.4 ? clamp((1 - dark) * 1.25, 0, 0.9) : 0, sh = 0.75 + 0.5 * dark;
+          const c = (v, e) => Math.max(0.02, (v * dark - lift * 0.1) * (1 - bare) + e * sh * bare);
+          col.setXYZ(k, c(col.getX(k), 0.135), c(col.getY(k), 0.1), c(col.getZ(k), 0.07));
         }
         changed = true;
       }
     }
     if (!changed) return;
     if (refresh) { this._refresh(i0, i1, j0, j1); if (d.k !== 'pad' && d.k) this._recoast(i0, i1, j0, j1); }
-    if (d.k !== 'pad') this.clearDecor?.(d.x, d.z, d.k === 'hit' ? d.r * 1.5 : d.k === 'rift' ? d.y * 3 : reach);
+    if (d.k !== 'pad') this.clearDecor?.(d.x, d.z, hit ? d.r * (blast ? 1.35 : 1.5) : d.k === 'rift' ? d.y * 3 : reach);
   }
 
   // How far around a hit the ground gives way: farther up in the mountains.
-  _slump(d) { return d.r * (1.7 + clamp((this.height(d.x, d.z) - 6) / 8, 0, 1) * 1.7); }
+  _slump(d) {
+    const up = clamp((this.height(d.x, d.z) - 6) / 8, 0, 1);
+    return d.k === 'blast' ? d.r * (1.9 + up * 0.9) : d.r * (1.7 + up * 1.7);
+  }
 
   // The level a mountain slumps to, and whether the sea is near enough to fill a crater.
   _foot(x, z, reach) {
@@ -787,6 +805,13 @@ export class World {
     }
   }
 
+  // The rings of waves the water shader draws (swell.js).
+  setSwell(swell) {
+    if (!this.waterMaterial) return;
+    this.waterMaterial.userData.swell = swell;
+    this.waterMaterial.needsUpdate = true;
+  }
+
   update(dt) {
     if (this.waterMaterial?.userData.time) this.waterMaterial.userData.time.value += dt;
   }
@@ -1017,11 +1042,15 @@ function waterMaterial(heightTex) {
     shader.uniforms.uTime = time;
     shader.uniforms.uHeight = { value: heightTex };
     shader.uniforms.uSunDir = { value: SKY.sunDir };
+    const swell = material.userData.swell;
+    shader.uniforms.uRing = { value: swell?.view || Array.from({ length: 6 }, () => new THREE.Vector4()) };
+    shader.uniforms.uChurn = { value: swell?.churn || Array.from({ length: 6 }, () => new THREE.Vector2(0, 1)) };
+    shader.uniforms.uRings = swell?.count || { value: 0 };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vWaterWorld;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWaterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n#define WATER_DETAIL ${detail}\nvarying vec3 vWaterWorld;\nuniform float uTime;\nuniform sampler2D uHeight;\nuniform vec3 uSunDir;\nvec3 gWaterN = vec3(0.0, 1.0, 0.0);\n${NOISE_GLSL}`)
+      .replace('#include <common>', `#include <common>\n#define WATER_DETAIL ${detail}\nvarying vec3 vWaterWorld;\nuniform float uTime;\nuniform sampler2D uHeight;\nuniform vec3 uSunDir;\nuniform vec4 uRing[6];\nuniform vec2 uChurn[6];\nuniform int uRings;\nvec2 gRing = vec2(0.0);\nvec3 gWaterN = vec3(0.0, 1.0, 0.0);\n${NOISE_GLSL}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec2 wUv = (vWaterWorld.xz + ${HALF.toFixed(1)}) / ${WORLD_SIZE.toFixed(1)};
         float inside = step(0.0, wUv.x) * step(wUv.x, 1.0) * step(0.0, wUv.y) * step(wUv.y, 1.0);
@@ -1047,6 +1076,22 @@ function waterMaterial(heightTex) {
           broken = mix(broken, smoothstep(0.5, 0.62, texture2D(uCloudTex, vec2(dot(vWaterWorld.xz, vec2(0.94, 0.33)) * 0.05 - uTime * 0.03, dot(vWaterWorld.xz, vec2(-0.33, 0.94)) * 0.014)).r), uStorm); // crests torn off by the wind
           foam = caps * broken * (1.0 - shallow) * mix(0.18 + 0.2 * uStorm, 0.4 + 0.05 * uStorm, near) * mix(1.0, 0.35 + 0.9 * tNoise(vWaterWorld.xz * 0.9 + uTime * 0.7), uStorm);
         #endif
+        // rings of waves from explosions, with foam on their crests, and the
+        // white, churned water where they went off
+        float torn = 0.0;
+        for (int i = 0; i < 6; i++) {
+          if (i >= uRings) break;
+          vec2 off = vWaterWorld.xz - uRing[i].xy;
+          float d = length(off) + 0.01, s = d - 12.0 * uRing[i].z, env = exp(-s * s / 225.0) * uRing[i].w / (1.0 + d / 55.0);
+          gRing -= off / d * sin(s * 0.4189) * env * 0.42;
+          torn += smoothstep(0.35, 1.5, env * cos(s * 0.4189)) * (0.3 + 0.7 * smoothstep(0.3, 0.7, tNoise(vWaterWorld.xz * 0.62 + uTime * 0.4) * 0.5 + tNoise(vWaterWorld.xz * 1.9) * 0.5)) * 0.7;
+          float edge = d + (tNoise(vWaterWorld.xz * 0.23 + float(i) * 7.0) - 0.5) * uChurn[i].x * 0.9;
+          float inner = 1.0 - smoothstep(uChurn[i].x * 0.35, max(0.1, uChurn[i].x), edge);
+          torn += inner * uChurn[i].y * smoothstep(0.66 - 0.36 * uChurn[i].y, 0.86, tNoise(vWaterWorld.xz * 1.5 + vec2(uTime * 0.25, float(i))) * 0.55 + tNoise(vWaterWorld.xz * 0.3 - uTime * 0.08) * 0.5) * 0.8;
+          wcol = mix(wcol, vec3(0.27, 0.25, 0.18), inner * uChurn[i].y * smoothstep(0.35, 1.0, shallow) * 0.6);
+          wcol = mix(wcol, vec3(0.16, 0.47, 0.5), inner * uChurn[i].y * (1.0 - shallow) * 0.5);
+        }
+        foam += min(torn, 0.95);
         wcol = mix(wcol, vec3(dot(wcol, vec3(0.3, 0.5, 0.2))) * vec3(0.72, 0.86, 0.92), uGloom * 0.55);
         wcol *= 0.92 + 0.16 * tFbm(vWaterWorld.xz * 0.02 + vec2(uTime * 0.01, 0.0));
         diffuseColor.rgb = mix(wcol, vec3(0.95, 0.97, 1.0), clamp(surf * 0.85 + foam, 0.0, 1.0));
@@ -1078,6 +1123,7 @@ function waterMaterial(heightTex) {
             float b0 = tNoise(q2);
             g += vec2(tNoise(q2 + vec2(0.2, 0.0)) - b0, tNoise(q2 + vec2(0.0, 0.2)) - b0) / 0.2 * 0.025 * nearW;
           #endif
+            g += gRing;
             vec3 nW = normalize(vec3(-g.x, 1.0, -g.y));
           gWaterN = nW;
           normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
@@ -1094,6 +1140,6 @@ function waterMaterial(heightTex) {
         #endif`);
     withCloudShade(shader, 'vWaterWorld');
   };
-  material.customProgramCacheKey = () => `water-v7-${WORLD_SIZE}-${GFX.p.water}`;
+  material.customProgramCacheKey = () => `water-v8-${WORLD_SIZE}-${GFX.p.water}`;
   return material;
 }

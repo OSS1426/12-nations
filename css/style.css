@@ -298,7 +298,7 @@ button:disabled { cursor: default; }
 .spectator[hidden] { display: none; }
 .spectator b { display: block; font: 700 14px var(--title); letter-spacing: 0.06em; }
 .spectator small { color: var(--muted); font-size: 12.5px; }
-.spectating .res, .spectating .rail [data-act="army"], .spectating .rail [data-act="fullattack"], .spectating .rail [data-act="recall"], .spectating .rail [data-panel="plan"], .spectating .rail [data-panel="nation"], .spectating .rail [data-act="home"] { display: none; }
+.spectating .res, .spectating .rail [data-act="army"], .spectating .rail [data-act="fullattack"], .spectating .rail [data-act="recall"], .spectating .rail [data-act="deploy"], .spectating .rail [data-act="multi"], .spectating .rail [data-panel="plan"], .spectating .rail [data-panel="nation"], .spectating .rail [data-act="home"] { display: none; }
 .credit { margin: 10px 0 0; text-align: center; font-size: 12.5px; color: var(--muted); }
 .credit b { color: #dfe5ea; font-weight: 600; }
 .credit.corner { position: fixed; left: calc(14px + env(safe-area-inset-left)); bottom: calc(10px + env(safe-area-inset-bottom)); margin: 0; text-shadow: 0 1px 4px #000; }
@@ -934,3 +934,30 @@ button.who.kind > .ico { width: 26px; height: 26px; flex: none; color: #4dd4ff; 
 @media (prefers-reduced-motion: reduce) { .coachglow { animation: none; box-shadow: 0 0 0 3px rgba(255, 212, 59, 0.95); } }
 .menu.screen-guide .guide { background: rgba(13, 18, 24, 0.86); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
 .covered .coach { display: none; }
+
+/* build 11: picking units of different kinds, parked aircraft */
+.rail button[hidden] { display: none; }
+.rail button.picking { border-color: #63e6be; color: #c3fae8; background: rgba(16, 78, 66, 0.92); }
+.rail button.picking span { color: #c3fae8; }
+#multiBadge { background: #12b886; }
+#deployBadge { background: #3b8fd9; }
+.lasso { position: absolute; pointer-events: none; border: 1.5px solid #63e6be; background: rgba(99, 230, 190, 0.14); border-radius: 3px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); }
+.lasso[hidden] { display: none; }
+.modebar.multi { border-color: #63e6be; }
+.modebar.multi .mi { background: #63e6be; }
+.sel-head .btn.sm { min-height: 36px; padding: 6px 14px; }
+.sel-head > .btn.sm:first-of-type { margin-left: auto; }
+.tile.kind.on { border-color: #63e6be; background: rgba(18, 98, 80, 0.55); }
+.tile.kind.on .price { color: #63e6be; font-weight: 700; }
+.tile.go { border-color: rgba(99, 179, 237, 0.7); }
+.chip.two { padding: 0; gap: 0; }
+.chip.two > button { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 5px 10px; border: 0; background: none; color: inherit; font: inherit; }
+.chip.two > .mini { padding: 5px 9px 5px 6px; border-left: 1px solid var(--line); opacity: 0.75; }
+.chip.two > .mini .ico { width: 12px; height: 12px; }
+/* the buttons at the side go on in a second column when the screen is too low for all of them */
+.rail { display: grid; grid-auto-flow: column; grid-template-rows: repeat(auto-fill, 53px); align-content: start; justify-content: start; height: calc(100% - var(--top) - var(--bottom) - 74px); pointer-events: none; }
+.rail button { pointer-events: auto; height: 53px; }
+/* labels of two lines (most translations) fit inside the button */
+html:not([lang="en"]) .rail button { padding: 3px 1px; gap: 1px; align-content: center; }
+html:not([lang="en"]) .rail button svg { width: 18px; height: 18px; }
+html:not([lang="en"]) .rail button span { font-size: 10px; line-height: 1.1; text-align: center; }

@@ -14,7 +14,7 @@ const COMMANDS = {
   orderBuild: { own: [0] }, orderRepair: { own: [0, 1] }, cancelBuilding: { own: [0] },
   queueUnit: { own: [0] }, cancelQueued: { own: [0] }, queueResearch: { own: [0] }, setRally: { own: [0] },
   useAbility: { own: [0] }, trade: { seat: 0 }, surrender: { seat: 0 },
-  fullAttack: { seat: 0 }, recallAir: { seat: 0, ids: 1 }, hackAnswer: { seat: 0 },
+  fullAttack: { seat: 0 }, recallAir: { seat: 0, ids: 1 }, deployAir: { seat: 0, ids: 1 }, hackAnswer: { seat: 0 },
   demolish: { own: [0] }, orderSalvage: { own: [0] }, fightOn: { seat: 0 },
   allyOffer: { seat: 0 }, allyAnswer: { seat: 0 }, allyWithdraw: { seat: 0 }, allyBreak: { seat: 0 },
   superWeapon: { seat: 0 }, superSteer: { seat: 0 },

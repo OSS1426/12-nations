@@ -11,20 +11,20 @@ export const NUKE_SHIELD = { abms: 3, window: 3, reach: 1.5 };
 
 // Nuclear strikes need enriched uranium, and each launcher can fire one every 30 minutes.
 export const NUCLEAR_COOLDOWN = 1800;
-export const NUCLEAR = { id: 'nuclear', name: 'Nuclear strike', range: 2100, dmg: 3500, splash: 39, cost: { treasury: 15000, minerals: 1200, oil: 300, enriched: 100 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 25, nuke: true };
+export const NUCLEAR = { id: 'nuclear', name: 'Nuclear strike', range: 2100, dmg: 4025, splash: 39, cost: { treasury: 15000, minerals: 1200, oil: 300, enriched: 100 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 25, nuke: true };
 
 // Hydrogen bomb: dropped by a stealth bomber flying over the target. Twice the
 // price of a nuclear missile and twice its power, with several shockwaves.
-export const HBOMB = { id: 'hbomb', name: 'Hydrogen bomb', range: 2100, dmg: 7000, splash: 78, cost: { treasury: 22000, minerals: 2400, oil: 600, enriched: 200 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 40, nuke: true, hbomb: true, desc: 'The bomber flies over the target and drops it: twice the blast of a nuclear missile, with several shockwaves' };
+export const HBOMB = { id: 'hbomb', name: 'Hydrogen bomb', range: 2100, dmg: 8050, splash: 78, cost: { treasury: 22000, minerals: 2400, oil: 600, enriched: 200 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 40, nuke: true, hbomb: true, desc: 'The bomber flies over the target and drops it: twice the blast of a nuclear missile, with several shockwaves' };
 
 // Atomic bomb: the stealth bomber's other heavy bomb, halfway between the
 // nuclear missile and the hydrogen bomb in price and power.
-export const ATOMIC = { id: 'abomb', name: 'Atomic bomb', range: 2100, dmg: 5200, splash: 57, cost: { treasury: 18500, minerals: 1800, oil: 450, enriched: 150 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 32, nuke: true, desc: 'The bomber flies over the target and drops it: stronger than a nuclear missile, weaker than the hydrogen bomb' };
+export const ATOMIC = { id: 'abomb', name: 'Atomic bomb', range: 2100, dmg: 5980, splash: 57, cost: { treasury: 18500, minerals: 1800, oil: 450, enriched: 150 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 32, nuke: true, desc: 'The bomber flies over the target and drops it: stronger than a nuclear missile, weaker than the hydrogen bomb' };
 
 // Limits per nation. Every unit (soldiers, vehicles, ships and aircraft) counts
 // toward the population: each takes one place, and the capitol (60), houses
 // (10) and residential complexes (40) provide them.
-export const MAX_BUILDINGS = 50;
+export const MAX_BUILDINGS = 70;
 export const MAX_POPULATION = 200;
 export const MAX_CAPITOLS = 3;
 export const CAPITOL_SPACING = 90; // capitols can't stand closer than this to each other

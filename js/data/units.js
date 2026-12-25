@@ -60,9 +60,9 @@ export const UNITS = {
   },
   repair_medic: {
     name: 'Repair & medic', domain: 'ground', cat: 'Ground',
-    role: 'Repairs vehicles and treats soldiers nearby.',
+    role: 'Repairs vehicles and treats soldiers around it, and drives to damaged units by itself.',
     hp: 320, armor: 0.2, speed: 9, vision: 28,
-    heal: { rate: 14, radius: 16, domains: 'ground' },
+    heal: { rate: 14, radius: 32, domains: 'ground' },
     cost: { treasury: 460, minerals: 60, oil: 15 }, build: 11, from: ['factory'],
     upkeep: { treasury: 0.4, oil: 0.02 }, oilUse: 0.06,
   },
@@ -135,9 +135,9 @@ export const UNITS = {
   },
   supply_ship: {
     name: 'Supply & repair ship', domain: 'sea', cat: 'Naval',
-    role: 'Repairs and resupplies ships around it, and builds gas rigs on gas fields you have found.',
+    role: 'Repairs and resupplies ships around it, sails to damaged ones by itself, and builds gas rigs on gas fields you have found.',
     hp: 1250, armor: 0.25, speed: 8, vision: 38, size: 1.3,
-    heal: { rate: 26, radius: 36, domains: 'sea' },
+    heal: { rate: 26, radius: 72, domains: 'sea' },
     cost: { treasury: 1500, minerals: 220, oil: 120 }, build: 24, from: ['shipyard'],
     upkeep: { treasury: 0.8, oil: 0.08 }, oilUse: 0.2, seaBuilder: true,
   },
@@ -239,7 +239,7 @@ export const UNITS = {
   },
   stealth_bomber: {
     name: 'Stealth bomber', domain: 'air', cat: 'Air',
-    role: 'Nearly invisible to radar. Drops a stick of 5 heavy bombs in a row. Nuclear nations can arm it with an atomic bomb or a hydrogen bomb.',
+    role: 'Nearly invisible to radar. Drops a stick of 5 heavy bombs in a row. Nuclear nations can arm it with an atomic bomb or a hydrogen bomb, dropped from high up.',
     hp: 900, armor: 0.2, speed: 30, vision: 42, fuel: 130, stealth: 0.3, flares: 2,
     weapon: { kind: 'bomb', range: 14, dmg: 300, splash: 12, rof: 0.1, stick: 5, targets: 'gs', shotCost: { treasury: 260, minerals: 40 } },
     cost: { treasury: 5000, minerals: 600, oil: 200 }, build: 40, from: ['airbase'],

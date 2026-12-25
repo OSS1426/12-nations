@@ -64,7 +64,7 @@ export class Tutorial {
       },
       {
         title: 'Command a whole group',
-        text: `${T('Double-tap', 'Double-click')} a unit, or press ${icon('all')} <b>All</b>, to select every unit of that kind. Orders then go to all of them.`,
+        text: `${T('Double-tap', 'Double-click')} a unit, or press ${icon('all')} <b>All</b>, to select every unit of that kind. Orders then go to all of them. ${icon('multi')} <b>Select</b> on the left groups units of different kinds.`,
         start: () => { this.ctrl.lastSelectAll = null; },
         check: () => {
           const ids = [...this.ctrl.selection].map((id) => m.get(id)).filter(Boolean);

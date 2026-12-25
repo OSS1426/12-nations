@@ -487,6 +487,9 @@ export class Helm {
     return nav.v > 0.3;
   }
 
+  // Pushed by the water (swell.js): along the shore where it can't go straight.
+  slide(e, dx, dz) { return this._shift(e, dx, dz) || this._shift(e, dx, 0) || this._shift(e, 0, dz); }
+
   _shift(e, dx, dz) {
     const x = e.x + dx, z = e.z + dz, w = this.m.world, { i, j } = w.cellOf(x, z);
     if (!w.passSea[j * GRID + i]) return false;

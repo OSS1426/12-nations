@@ -11,8 +11,10 @@ import { BUILDINGS, STARTING_BUILDINGS, RESEARCH, researchCost, researchTime, MA
 import { NATION_BY_ID, nationProfile } from '../data/nations.js';
 import { Weather } from './weather.js';
 import { Tsunamis } from './tsunami.js';
+import { Swell } from './swell.js';
+import { Evac, SPRINT, clearOf } from './evac.js';
 import { Supers } from './supers.js';
-import { strikeGround, groundMoved, DIGS } from './ground.js';
+import { strikeGround, groundMoved, holeOf } from './ground.js';
 import { World, WORLD_SIZE, GRID, HALF, applyFogOfWar } from './world.js';
 import { getUnitModel, getBuildingModel, makeProjectileModel, makeParachute, makeRubble, makeScaffold, animateModel, muzzlePoint } from './models.js';
 import { GFX } from './gfx.js';
@@ -174,6 +176,8 @@ export const MOVE_ORDERS = new Set(['move', 'amove', 'patrol', 'attack', 'unload
 // Abilities that can strike a target, in the order a unit picks them by default.
 export const STRIKE_ABILITIES = ['ballistic', 'slbm', 'bm_salvo', 'cruise', 'tomahawk', 'hpm', 'mirv', 'torpedo', 'nuclear', 'abomb', 'hbomb'];
 // Strike abilities Full Attack never fires on its own: the expensive and the nuclear ones.
+const HIGH = 130, CLIMB = 17; // a nuclear bomb is dropped from this height; metres a second up or down
+const CHUTE = 19; // metres a second at which it falls
 const NOT_BASIC = new Set(['hpm', 'mirv', 'nuclear', 'abomb', 'hbomb']);
 const NUCLEAR = new Set(['nuclear', 'abomb', 'hbomb']);
 // The camouflage field as its owner sees it: a shimmering curtain along its edge.
@@ -248,6 +252,8 @@ export class Match extends EventTarget {
     this.weather = new Weather(this);
     this.tsunamis = new Tsunamis(this);
     this.supers = new Supers(this);
+    this.swell = new Swell(this);
+    this.evac = new Evac(this);
     this.effects.match = this;
     this.effects.onSuper = (...a) => this.supers.start(...a);
     this.effects.onRay = (by, x, z) => { if (this.role === 'client') this.supers.moved(by, x, z); };
@@ -257,6 +263,7 @@ export class Match extends EventTarget {
     this.root = new THREE.Group();
     scene.add(this.root);
     this.root.add(this.world.buildMesh());
+    this.world.setSwell(this.swell);
     this.mineMeshes = [new THREE.InstancedMesh(mineGeo, mineOwnMat, 300), new THREE.InstancedMesh(mineGeo, mineSeenMat, 300)];
     for (const im of this.mineMeshes) { im.count = 0; im.frustumCulled = false; this.root.add(im); }
     this.gasMarks = new Map();
@@ -665,8 +672,9 @@ export class Match extends EventTarget {
   // ------------------------------------------------------- orders
   // The units a player order applies to; a new order replaces any order saved for after refuelling.
   _units(ids) {
-    const list = ids.map((id) => this.entities.get(id)).filter((e) => e && e.kind === 'unit' && !e.carrier && !e.drop);
-    for (const e of list) e.resume = null;
+    // (a unit that is fleeing from a blast obeys the player, but a computer nation lets it run)
+    const list = ids.map((id) => this.entities.get(id)).filter((e) => e && e.kind === 'unit' && !e.carrier && !e.drop && !(e.fled && this.players[e.owner].ai));
+    for (const e of list) { e.resume = null; if (e.fled) { e.fled = null; e.defy = this.time + 25; } }
     return list;
   }
 
@@ -689,7 +697,7 @@ export class Match extends EventTarget {
       const ox = units.length > 1 ? ((k % cols) - (cols - 1) / 2) * spacing : 0;
       const oz = units.length > 1 ? (Math.floor(k / cols) - (cols - 1) / 2) * spacing : 0;
       const tx = clamp(x + ox, -HALF + 5, HALF - 5), tz = clamp(z + oz, -HALF + 5, HALF - 5);
-      e.landed = false; e.onDeck = false;
+      this._takeOff(e);
       e.order = { type, x: tx, z: tz };
       if (!this._routeTo(e, tx, tz)) { e.order = null; failed++; }
     });
@@ -735,7 +743,7 @@ export class Match extends EventTarget {
       type: 'strike', abilityId: ab.id, targetId: target?.id ?? null, x: target ? target.x : point.x, z: target ? target.z : point.z,
       lx: target ? target.x : point.x, lz: target ? target.z : point.z, salvo: ab.salvo ? Math.max(1, Math.min(ab.salvo, count)) : 1,
     };
-    e.landed = false; e.onDeck = false;
+    this._takeOff(e);
     e.path = null; e.chase = null; e.repath = 0; e.waitNote = 0;
   }
 
@@ -791,6 +799,45 @@ export class Match extends EventTarget {
     return { ok: true, fighters: fighters.length, launched, striking, held };
   }
 
+  // Off the runway or the deck.
+  _takeOff(e) {
+    if (e.landed) e.y = Math.max(0, this.world.height(e.x, e.z)) + 2;
+    e.landed = false; e.onDeck = false;
+  }
+
+  // Our aircraft parked on this airbase, carrier or capitol.
+  parkedAt(base) {
+    return [...this.entities.values()].filter((e) => e.landed && e.owner === base.owner && !e.dead && Math.hypot(e.x - base.x, e.z - base.z) < 6);
+  }
+
+  // Parked aircraft take off again and circle over their base, ready for
+  // orders (no ids: all of them). Those still refuelling follow on their own.
+  deployAir(index, ids = [], { quiet = false, force = false } = {}) {
+    const own = (e) => e && e.owner === index && e.domain === 'air' && !e.dead && (e.landed || (e.order?.type === 'rtb' && !e.order.dash));
+    const list = ids?.length ? ids.map((id) => this.entities.get(id)).filter(own) : quiet ? [] : [...this.entities.values()].filter(own);
+    const up = [];
+    let later = 0;
+    for (const e of list) {
+      if (e.landed && !force && e.fuel < e.maxFuel * 0.35) { e.order = { ...e.order, stay: false }; later++; continue; }
+      if (!e.landed && e.fuel < e.maxFuel * 0.25) { if (e.order) e.order.stay = false; later++; continue; }
+      const ang = (up.length * 2.4) % (Math.PI * 2), r = 26 + (up.length % 4) * 9;
+      if (e.landed) {
+        this._takeOff(e);
+        e.order = { type: 'move', x: clamp(e.x + Math.cos(ang) * r, -HALF + 8, HALF - 8), z: clamp(e.z + Math.sin(ang) * r, -HALF + 8, HALF - 8) };
+        e.path = [{ x: e.order.x, z: e.order.z }];
+      } else { e.order = null; e.path = null; }
+      e.resume = null;
+      up.push(e.id);
+    }
+    if (quiet) return { ok: true, n: up.length, ids: up };
+    if (!list.length) return { ok: false, reason: 'No parked aircraft' };
+    const parts = [];
+    if (up.length) parts.push(`${up.length} aircraft taking off: tap where to send them`);
+    if (later) parts.push(`${later} will take off once refuelled`);
+    this._notify(index, parts.join(', '), 'good', 'deploy-air');
+    return { ok: true, n: up.length, later, ids: up };
+  }
+
   // Aircraft fly back to the nearest airbase or carrier with room, and stay
   // parked there (saving fuel) until given a new order.
   recallAir(index, ids = []) {
@@ -815,7 +862,7 @@ export class Match extends EventTarget {
     let n = 0;
     for (const e of this.entities.values()) {
       if (e.domain !== 'air' || e.owner !== base.owner || e.order?.type !== 'rtb' || e.order.baseId !== base.id) continue;
-      e.landed = false; e.onDeck = false;
+      this._takeOff(e);
       if (e.homeId === base.id) e.homeId = null;
       const other = this._nearestAirbase(e, base.id);
       const ang = this.rng.next() * Math.PI * 2;
@@ -857,7 +904,7 @@ export class Match extends EventTarget {
         continue;
       }
       e.order = { type: 'attack', targetId, lx: t.x, lz: t.z, x: t.x, z: t.z };
-      e.landed = false; e.onDeck = false;
+      this._takeOff(e);
       e.path = null;
       e.repath = 0;
     }
@@ -897,6 +944,7 @@ export class Match extends EventTarget {
   _reach(u, t) { return t.radius + (u.domain === 'sea' ? u.radius + 7 : 5); }
 
   _assignJob(b, buildingId, append) {
+    if (b.fled) { if (this.players[b.owner].ai) { (b.fled.jobs ||= []).push(buildingId); return true; } b.fled = null; b.defy = this.time + 25; b.order = null; }
     if (append && this._busy(b) && b.order.buildingId !== buildingId) {
       if (!b.jobs.includes(buildingId)) b.jobs.push(buildingId);
       return true;
@@ -1170,7 +1218,7 @@ export class Match extends EventTarget {
       p.outrage += ab.stabilityHit || 25;
       for (const o of this.players) if (o !== p) o.outrage += 8;
       this._notifyAll(`${p.nation.name} launched a nuclear missile`, 'alert');
-      this._evacuate(e.owner, point, ab.splash);
+      this.evac.warn({ x: point.x, z: point.z, r: clearOf(ab.splash), air: ab.splash * 2.9, until: this.time + pr.T + 2, by: e.owner, key: `n${e.id}` });
     } else if (!ab.salvo) this._notify(e.owner, id === 'mirv' ? 'MIRV missile launched: 6 warheads' : 'Ballistic missile launched', 'info');
     return pr;
   }
@@ -1201,7 +1249,7 @@ export class Match extends EventTarget {
       case 'airdrop':
         e.order = { type: 'airdrop', x: point.x, z: point.z, count: ab.count, spawns: ab.spawns };
         e.path = [{ x: point.x, z: point.z }];
-        e.landed = false;
+        this._takeOff(e);
         this._notify(e.owner, `${e.def.name} heading for the drop zone`, 'info', 'airdrop');
         return { ok: true };
       case 'unload': {
@@ -1218,7 +1266,7 @@ export class Match extends EventTarget {
         // the bomber flies over the target and drops the bomb (see _move)
         e.order = { type: 'hbomb', bomb: ab.id, x: point.x, z: point.z };
         e.path = [{ x: point.x, z: point.z }];
-        e.landed = false; e.onDeck = false; e.resume = null;
+        this._takeOff(e); e.resume = null;
         this._notify(e.owner, ab.id === 'abomb' ? `${e.def.name} is flying the atomic bomb to the target` : `${e.def.name} is flying the hydrogen bomb to the target`, 'warn', 'hbomb-out', e);
         return { ok: true, pending: true };
     }
@@ -1231,14 +1279,21 @@ export class Match extends EventTarget {
     const id = o.bomb || 'hbomb', atomic = id === 'abomb';
     const ab = this.abilityFor(e, id) || e.def.bombs.find((b) => b.id === id);
     const to = new THREE.Vector3(o.x, Math.max(0, this.world.height(o.x, o.z)), o.z);
-    const pr = this.spawnProjectile({ kind: 'bomb', owner: e.owner, from: new THREE.Vector3(e.x, e.y - 1.5, e.z), to, dmg: ab.dmg, splash: ab.splash, nuclear: true, hbomb: !atomic, atomic, sourceId: e.id });
+    const from = new THREE.Vector3(e.x, e.y - 1.5, e.z);
+    const pr = this.spawnProjectile({ kind: 'bomb', owner: e.owner, from, to, dmg: ab.dmg, splash: ab.splash, nuclear: true, hbomb: !atomic, atomic, sourceId: e.id });
+    pr.T = (from.y - to.y) / CHUTE + 0.4; // it falls on a parachute, which gives the bomber time to get away
     p.stats.launched++;
     p.outrage += ab.stabilityHit || 40;
     for (const q of this.players) if (q !== p) q.outrage += 12;
     this._notifyAll(atomic ? `${p.nation.name} dropped an atomic bomb` : `${p.nation.name} dropped a hydrogen bomb`, 'alert');
-    this._evacuate(e.owner, o, ab.splash);
-    const base = this._nearestAirbase(e);
-    e.order = base ? { type: 'rtb', baseId: base.id } : null;
+    this.evac.warn({ x: o.x, z: o.z, r: clearOf(ab.splash), air: ab.splash * 2.9, until: this.time + pr.T + 2, by: e.owner, key: `n${e.id}` });
+    // full speed home, by a way that leads straight out of the blast
+    const base = this._nearestAirbase(e), far = ab.splash * 2.9 + 70;
+    let a = base && Math.hypot(base.x - o.x, base.z - o.z) > 30 ? Math.atan2(base.z - o.z, base.x - o.x) : e.heading;
+    const out = (q) => ({ ax: o.x + Math.cos(q) * far, az: o.z + Math.sin(q) * far });
+    for (let i = 0; i < 12 && !this.world.inBounds(out(a).ax, out(a).az); i++) a += 0.55 * (i % 2 ? i : -i);
+    e.order = base ? { type: 'rtb', baseId: base.id, dash: true, ...out(a) } : { type: 'move', x: clamp(out(a).ax, -HALF + 8, HALF - 8), z: clamp(out(a).az, -HALF + 8, HALF - 8), dash: true };
+    e.path = null;
     this.dispatchEvent(new CustomEvent('strike', { detail: { unit: e, projectile: pr } }));
     return pr;
   }
@@ -1587,32 +1642,11 @@ export class Match extends EventTarget {
 
   isHacked(index) { return (this.players[index]?.hackedUntil || 0) > this.time; }
 
-  // Our own units leave the blast zone of our nuclear strike.
-  _evacuate(owner, point, radius) {
-    const safe = radius * 1.5 + 25;
-    let n = 0;
-    for (const u of this.entities.values()) {
-      if (u.owner !== owner || u.kind !== 'unit' || u.carrier) continue;
-      const dx = u.x - point.x, dz = u.z - point.z, d = Math.hypot(dx, dz);
-      if (d > radius * 1.35) continue;
-      const ang = d > 1 ? Math.atan2(dz, dx) : this.rng.next() * Math.PI * 2;
-      let tx = point.x + Math.cos(ang) * safe, tz = point.z + Math.sin(ang) * safe;
-      if (u.domain !== 'air') {
-        const spot = this.world.nearestPassable(tx, tz, u.domain, 30);
-        if (spot) { tx = spot.x; tz = spot.z; }
-      }
-      u.order = { type: 'move', x: tx, z: tz, evac: true };
-      if (!this._routeTo(u, tx, tz)) { u.order = { type: 'move', x: tx, z: tz, evac: true }; u.path = [{ x: tx, z: tz }]; }
-      n++;
-    }
-    if (n) this._notify(owner, `${n} of our units are clearing the blast zone`, 'warn', 'evac');
-  }
-
   // Sell (lots > 0) or buy (lots < 0) a resource on the world market.
   trade(index, resource, lots) {
     const p = this.players[index];
     const price = MARKET[resource];
-    if (!price || !p.alive) return { ok: false };
+    if (!price || !p.alive || !Number.isFinite(lots)) return { ok: false };
     const qty = Math.abs(lots) * TRADE_LOT;
     if (lots > 0) {
       if (p.stocks[resource] < qty) return { ok: false, reason: `Not enough ${resource} to sell` };
@@ -1677,6 +1711,13 @@ export class Match extends EventTarget {
     }
     if (kind === 'hpm') { pr.weave = (this.rng.next() - 0.5) * 2; pr.wfreq = 2.5 + this.rng.next() * 1.5; }
     if (kind === 'bomb') this.effects._fx('bomb', from.x, from.y, from.z, 1);
+    if (kind === 'bomb' && nuclear) {
+      const chute = makeParachute(p.color);
+      chute.rotation.z = Math.PI / 2; // behind its tail
+      chute.position.x = -4.6;
+      chute.scale.multiplyScalar(1.25);
+      obj.add(chute);
+    }
     this.projectiles.push(pr);
     if (pr.interceptable) this._trackProjectile(pr);
     this.dispatchEvent(new CustomEvent('projectile', { detail: pr }));
@@ -1724,9 +1765,12 @@ export class Match extends EventTarget {
         const cruiseAlt = len < 14 ? ground + 6 * (len / 14) : ground + 6;
         pr.pos.y += (cruiseAlt - pr.pos.y) * Math.min(1, dt * 4);
       } else if (spec.drop) {
-        pr.vy -= 30 * dt;
+        pr.vy = Math.max(pr.vy - 30 * dt, pr.nuclear ? -CHUTE : -400);
         const d = new THREE.Vector3(pr.to.x - pr.pos.x, 0, pr.to.z - pr.pos.z);
-        if (d.length() > 0.5) pr.pos.add(d.normalize().multiplyScalar(Math.min(d.length(), pr.speed * 0.6 * dt)));
+        if (pr.nuclear) {
+          pr.t = Math.min(1, pr.t + dt / pr.T);
+          pr.pos.addScaledVector(d, Math.min(1, (dt * CHUTE) / Math.max(1, pr.pos.y - pr.to.y)));
+        } else if (d.length() > 0.5) pr.pos.add(d.normalize().multiplyScalar(Math.min(d.length(), pr.speed * 0.6 * dt)));
         pr.pos.y += pr.vy * dt;
         if (pr.pos.y <= Math.max(0, this.world.height(pr.pos.x, pr.pos.z))) { this._impact(pr); continue; }
       } else if (spec.hpm) {
@@ -1863,6 +1907,7 @@ export class Match extends EventTarget {
     pr.alive = false;
     this.root.remove(pr.obj);
     if (pr.trail) pr.trail.alive = false;
+    if (pr.nuclear) this.evac.cancel(`n${pr.sourceId}`); // shot down: all clear (after a hit, the radiation sets a new zone)
     if (pr.blip) { this.root.remove(pr.blip); pr.blip = null; }
     this.dispatchEvent(new CustomEvent('projectile-end', { detail: pr }));
   }
@@ -1897,8 +1942,9 @@ export class Match extends EventTarget {
     if (pr.nuclear) {
       // A nuclear blast spares nobody: every unit, ship, aircraft and building
       // in the area is hit, our own included.
+      // Only the bomber that dropped it is safe: it was high up and is well away.
       for (const t of [...this.entities.values()]) {
-        if (t.dead || t.carrier) continue;
+        if (t.dead || t.carrier || (t.id === pr.sourceId && t.domain === 'air')) continue;
         const d = Math.hypot(t.x - p.x, t.z - p.z);
         const reach = pr.splash + (t.radius || 2) * 0.6;
         if (d < reach) this.damage(t, pr.dmg * (1 - 0.55 * (d / reach)), pr.owner, true);
@@ -1906,7 +1952,7 @@ export class Match extends EventTarget {
       }
       // the shockwave swats aircraft out of the sky well beyond the fireball
       for (const t of [...this.entities.values()]) {
-        if (t.dead || t.carrier || t.domain !== 'air' || t.landed) continue;
+        if (t.dead || t.carrier || t.domain !== 'air' || t.landed || t.id === pr.sourceId) continue;
         const d = Math.hypot(t.x - p.x, t.z - p.z);
         const reach = pr.splash * 2.8;
         if (d < pr.splash * 1.7) this.damage(t, t.maxHp * 2, pr.owner, true);
@@ -1915,7 +1961,9 @@ export class Match extends EventTarget {
       if (pr.hbomb) this.effects.hbomb(p.x, Math.max(0, p.y), p.z, pr.splash);
       else this.effects.nuke(p.x, Math.max(0, p.y), p.z, pr.splash);
       this._heat(p.x, p.z, pr.hbomb ? 8000 : pr.atomic ? 6000 : 4000, pr.owner, null);
-      this.radZones.push({ x: p.x, z: p.z, r: pr.splash * 1.3, until: this.time + (pr.hbomb ? 20 : pr.atomic ? 15 : 10), owner: pr.owner });
+      const hot = pr.hbomb ? 20 : pr.atomic ? 15 : 10; // seconds of radiation
+      this.radZones.push({ x: p.x, z: p.z, r: pr.splash * 1.3, until: this.time + hot, owner: pr.owner });
+      this.evac.warn({ x: p.x, z: p.z, r: pr.splash * 1.3 + 8, air: 0, until: this.time + hot + 0.5, by: pr.owner, key: `n${pr.sourceId}` });
       this.tsunamis.hit(p.x, p.z, pr);
       return;
     }
@@ -1936,13 +1984,32 @@ export class Match extends EventTarget {
       const t = this.entities.get(pr.targetId);
       if (t && !t.dead && this.foes(t.owner, pr.owner) && Math.hypot(t.x - p.x, t.z - p.z) < 4 + (t.radius || 2)) this.damage(t, pr.dmg, pr.owner);
     }
-    const size = clamp(1.5 + pr.dmg / 70, 1.5, 12);
-    if (p.y < 0.6 && this.world.height(p.x, p.z) < 0) this.effects.splash(p.x, p.z, size);
-    else this.effects.explosion(p.x, Math.max(0.5, p.y), p.z, size);
-    const hole = DIGS[pr.kind];
-    if (hole && p.y < this.world.height(p.x, p.z) + 6) strikeGround(this, p.x, p.z, hole.r, hole.p);
+    this._mark(pr, clamp(1.5 + pr.dmg / 70, 1.5, 12.5));
     if (p.y < 6) this.tsunamis.hit(p.x, p.z, pr);
     if (heavy && pr.splash) this.effects.quake(p.x, p.z, clamp(pr.dmg / 1500, 0.15, 0.45), pr.splash * 2.5);
+  }
+
+  // What the hit does to the land and the sea, by the power of the weapon:
+  // small arms scorch and splash, bombs and missiles dig craters, bite into the
+  // shore, throw up columns of water and send waves over the sea.
+  _mark(pr, size) {
+    const p = pr.pos, w = this.world, h = w.height(p.x, p.z), hole = holeOf(pr.kind, pr.dmg);
+    const low = p.y < Math.max(0, h) + 6;
+    if (hole && low) strikeGround(this, p.x, p.z, hole.r, hole.p);
+    if (h < 0 && p.y < 1.6) {
+      if (size < 4) this.effects.splash(p.x, p.z, size);
+      else this.effects.act('seablast', p.x, p.z, size, -h);
+      if (p.y > 0.6) this.effects.explosion(p.x, p.y, p.z, size * 0.6); // it hit a ship, not only the water
+      return;
+    }
+    this.effects.explosion(p.x, Math.max(0.5, p.y), p.z, size);
+    if (!hole || !low || h < 0) return;
+    this.effects.act('crater', p.x, p.z, hole.r);
+    // at the water's edge the sea is hit as well
+    for (let a = 0; a < 8; a++) {
+      const x = p.x + Math.cos(a * 0.785) * hole.r * 1.3, z = p.z + Math.sin(a * 0.785) * hole.r * 1.3;
+      if (w.isSea(x, z)) { this.effects.act('seablast', x, z, size * 0.6, -w.height(x, z)); break; }
+    }
   }
 
   // Visual jolt for aircraft caught in a blast wave (gameplay damage is in _impact).
@@ -1986,7 +2053,7 @@ export class Match extends EventTarget {
     t.repairCall = this.time;
     let best = null, bd = 320 * 320;
     for (const u of this.entities.values()) {
-      if (!u.def.builder || u.owner !== t.owner || u.carrier) continue;
+      if (!u.def.builder || u.owner !== t.owner || u.carrier || u.fled) continue;
       if (u.order?.buildingId === t.id || u.jobs.includes(t.id)) return;
       const d = dist2(u, t) * (this._busy(u) ? 2.5 : 1);
       if (d < bd) { bd = d; best = u; }
@@ -2262,6 +2329,7 @@ export class Match extends EventTarget {
     this.weather.update(dt);
     this.tsunamis.update(dt);
     this.supers.update(dt);
+    this.evac.update(dt);
     this._sensorTimer -= dt;
     if (this._sensorTimer <= 0) { this._sensorTimer = 0.25; this._updateSensors(); }
     this._econTimer += dt;
@@ -2281,6 +2349,8 @@ export class Match extends EventTarget {
     }
     this._sepTimer -= dt;
     if (this._sepTimer <= 0) { this._sepTimer = 0.1; this._separate(); this.helm.apart(0.1); this._updateMines(); }
+    this.swell.update();
+    this.swell.carry(dt);
     this._updateProjectiles(dt);
     this._updateHotspots(dt);
     this._updateVisuals(dt);
@@ -2290,7 +2360,7 @@ export class Match extends EventTarget {
   // Rivals client: positions come from the host; only visuals run here.
   _clientUpdate(dt) {
     this.net?.update(dt);
-    if (!this.over && !this.held) { this.time += dt; this.weather.update(dt); this.tsunamis.update(dt); this.supers.update(dt); }
+    if (!this.over && !this.held) { this.time += dt; this.weather.update(dt); this.tsunamis.update(dt); this.supers.update(dt); this.swell.update(); }
     this._sensorTimer -= dt;
     if (this._sensorTimer <= 0) { this._sensorTimer = 0.25; this._updateSensors(); }
     for (const e of this.entities.values()) if (e.drop) this._dropVisual(e, dt);
@@ -2433,17 +2503,18 @@ export class Match extends EventTarget {
   _updateFuel(e, dt, p) {
     if (e.landed) {
       const base = this.entities.get(e.order?.baseId) || this._nearestAirbase(e);
-      if (!base || base.dead) { e.landed = false; e.onDeck = false; e.order = null; return true; }
+      if (!base || base.dead) { this._takeOff(e); e.order = null; return true; }
       e.x = base.x; e.z = base.z;
-      if (p.stocks.oil > 0) {
-        const fast = 1 + 0.35 * p.upgrades.repair;
+      {
+        // out of oil: the last reserves still fill the tanks, five times slower
+        const dry = p.stocks.oil <= 0, fast = (1 + 0.35 * p.upgrades.repair) * (dry ? 0.2 : 1);
         e.fuel = Math.min(e.maxFuel, e.fuel + (e.maxFuel / 6) * dt * fast);
-        p.stocks.oil -= 0.6 * dt;
+        if (!dry) p.stocks.oil -= 0.6 * dt;
         e.hp = Math.min(e.maxHp, e.hp + e.maxHp * 0.05 * dt * fast);
       }
       if (e.fuel >= e.maxFuel) {
         e.flares = e.maxFlares;
-        if (!e.order?.stay) { e.landed = false; e.onDeck = false; e.order = e.resume || null; e.resume = null; }
+        if (!e.order?.stay) { this._takeOff(e); e.order = e.resume || null; e.resume = null; }
       }
       return true;
     }
@@ -2478,17 +2549,48 @@ export class Match extends EventTarget {
     return best;
   }
 
+  // Medics and supply ships repair everything damaged around them, on their
+  // own. With nothing to do, they go to damaged units farther off as well.
   _heal(e, dt, p) {
-    const h = e.def.heal;
-    let any = false;
-    const boost = 1 + 0.3 * p.upgrades.medicine;
+    const h = e.def.heal, boost = 1 + 0.3 * p.upgrades.medicine;
+    let any = 0;
+    e.mendT = (e.mendT ?? Math.random()) - dt;
+    if (e.order && e.order.type !== 'tend') e.post = null; // it has work to do
+    const show = e.mendT <= 0;
+    if (show) e.mendT = 0.9;
     for (const t of this.entities.values()) {
       if (t.owner !== e.owner || t === e || t.kind !== 'unit' || t.domain !== h.domains || t.hp >= t.maxHp || t.carrier) continue;
       if (dist2(e, t) > h.radius * h.radius) continue;
       t.hp = Math.min(t.maxHp, t.hp + h.rate * dt * p.mods.heal * boost);
-      any = true;
+      any++;
+      if (show && any <= 5) this.effects.act('mend', t.x, t.y, t.z, t.radius);
     }
-    if (any) p.stocks.treasury -= 0.4 * dt;
+    if (any) { p.stocks.treasury -= 0.4 * dt; return; }
+    e.tendT = (e.tendT ?? Math.random() * 1.5) - dt;
+    if (e.tendT > 0 || e.order) return;
+    e.tendT = 1.5;
+    e.post ||= { x: e.x, z: e.z }; // where the player left it: it comes back here
+    const t = this._patient(e, h);
+    if (t) { e.order = { type: 'tend', targetId: t.id, x: t.x, z: t.z }; e.path = null; e.chase = null; e.repath = 0; }
+    else if (Math.hypot(e.x - e.post.x, e.z - e.post.z) > 12) { const q = e.post; e.order = { type: 'tend', x: q.x, z: q.z }; if (!this._routeTo(e, q.x, q.z)) { e.order = null; e.post = null; } }
+  }
+
+  // The damaged unit an idle medic should go to: near its post, badly hurt
+  // first, and not under the guns of an enemy we can see.
+  _patient(e, h) {
+    const far = h.radius * 2.6, p = this.players[e.owner];
+    let best = null, top = 0;
+    for (const t of this.entities.values()) {
+      if (t.owner !== e.owner || t === e || t.kind !== 'unit' || t.domain !== h.domains || t.carrier || t.drop || t.hp > t.maxHp * 0.92) continue;
+      const d = Math.hypot(t.x - e.post.x, t.z - e.post.z);
+      if (d > far) continue;
+      const v = (1 - t.hp / t.maxHp) * (1.3 - d / far);
+      if (v <= top) continue;
+      let hot = false;
+      for (const q of this.entities.values()) if (q.weapons.length && this.foes(q.owner, e.owner) && this.isVisibleTo(p, q) && dist2(q, t) < (this.maxRange(q) + 6) ** 2 && q.weapons.some((w) => w.targets.includes(targetLetter(e)))) { hot = true; break; }
+      if (!hot) { best = t; top = v; }
+    }
+    return best;
   }
 
   _refuelOthers(e, dt, p) {
@@ -2497,7 +2599,7 @@ export class Match extends EventTarget {
       if (dist2(e, t) > e.def.refuel.radius ** 2) continue;
       t.fuel = Math.min(t.maxFuel, t.fuel + e.def.refuel.rate * dt);
       if (t.fuel >= t.maxFuel) t.flares = t.maxFlares;
-      if (t.order?.type === 'rtb' && t.fuel > t.maxFuel * 0.5) { t.order = t.resume || null; t.resume = null; }
+      if (t.order?.type === 'rtb' && !t.order.stay && !t.order.dash && t.fuel > t.maxFuel * 0.5) { t.order = t.resume || null; t.resume = null; }
     }
     e.fuel = Math.max(1, e.fuel - dt * 0.2);
   }
@@ -2612,9 +2714,32 @@ export class Match extends EventTarget {
         dest = this._strikeMove(e, o, p, dt);
         break;
       }
+      case 'evac': {
+        // out of a blast zone (evac.js), then wait there
+        if (o.wait) break;
+        if (air) { dest = { x: o.x, z: o.z }; if (Math.hypot(o.x - e.x, o.z - e.z) < 16) { o.wait = true; dest = null; } break; }
+        if (!e.path && !this._routeTo(e, o.x, o.z)) { o.wait = true; break; }
+        if (e.path.length) dest = e.path[0]; else o.wait = true;
+        break;
+      }
+      case 'tend': {
+        // a medic or supply ship on its way to a damaged unit, or back to its post
+        if (!o.targetId) { if (e.path?.length) dest = e.path[0]; else this._arrived(e); break; }
+        const t = this.entities.get(o.targetId);
+        if (!t || t.dead || t.carrier || t.hp >= t.maxHp) { e.order = null; e.chase = null; break; }
+        o.x = t.x; o.z = t.z;
+        if (Math.hypot(t.x - e.x, t.z - e.z) > e.def.heal.radius * 0.6 + e.radius) dest = this._chase(e, t, dt);
+        break;
+      }
       case 'rtb': {
         const b = this.entities.get(o.baseId);
         if (!b || b.dead) { e.order = null; break; }
+        if (o.ax != null) {
+          // away from the bomb first
+          dest = { x: o.ax, z: o.az };
+          if (Math.hypot(o.ax - e.x, o.az - e.z) < 30) o.ax = o.az = null;
+          break;
+        }
         dest = { x: b.x, z: b.z };
         if (Math.hypot(b.x - e.x, b.z - e.z) < 8) {
           e.landed = true;
@@ -2645,8 +2770,18 @@ export class Match extends EventTarget {
         break;
       }
       case 'hbomb': {
+        // climb on the way, drop from high up; still too low near the target:
+        // fly out toward home and come back at the right height
+        const d = Math.hypot(o.x - e.x, o.z - e.z), up = e.y - Math.max(0, this.world.height(e.x, e.z));
+        if (!o.out && up < HIGH * 0.85 && d < ((HIGH * 0.88 - up) / CLIMB) * e.speed + 45) o.out = true;
+        if (o.out && up > HIGH * 0.88 && d > 120) o.out = false;
+        if (o.out) {
+          const h = this.homeOf(e.owner), a = Math.hypot(h.x - o.x, h.z - o.z) > 60 ? Math.atan2(h.z - o.z, h.x - o.x) : Math.atan2(-o.z, -o.x);
+          dest = { x: o.x + Math.cos(a) * 230, z: o.z + Math.sin(a) * 230 };
+          break;
+        }
         dest = { x: o.x, z: o.z };
-        if (Math.hypot(o.x - e.x, o.z - e.z) < 7) { this._dropHbomb(e, o); dest = null; }
+        if (d < 36) { this._dropHbomb(e, o); return; }
         break;
       }
       case 'mines': {
@@ -2723,6 +2858,8 @@ export class Match extends EventTarget {
     const oilShort = p.shortages.has('oil') && e.def.oilUse;
     let speed = e.speed * p.mods.speed * (oilShort ? 0.5 : 1) * this.weather.speed(e, p);
     if (e.dived) speed *= 0.7;
+    if (o?.type === 'evac') speed = Math.max(speed, e.speed) * SPRINT[e.domain];
+    if (o?.dash) speed *= 2.3;
     e.moving = false;
 
     if (air) return e.def.hover ? this._hover(e, dt, dest, speed) : this._fly(e, dt, dest, speed, e.order);
@@ -2871,11 +3008,13 @@ export class Match extends EventTarget {
   }
 
   _fly(e, dt, dest, speed, o) {
-    const turnRate = TURN.air * (e.defId === 'fighter' || e.defId === 'drone' ? 1.3 : 0.8);
-    let desired;
+    const turnRate = TURN.air * (e.defId === 'fighter' || e.defId === 'drone' ? 1.3 : 0.8) * (o?.dash ? 1.7 : 1);
+    let desired, tight = 1;
     if (dest) {
       const dx = dest.x - e.x, dz = dest.z - e.z;
       const dist = Math.hypot(dx, dz);
+      // coming in to land: slower and in a tighter turn, or it would circle the runway for ever
+      if (o?.type === 'rtb' && o.ax == null && dist < 70) { const k = clamp(dist / 70, 0.4, 1); speed *= k; tight = 1 + (1 - k) * 2.4; }
       if ((o?.type === 'move' || o?.type === 'amove') && dist < 14) e.order = null;
       if (o?.type === 'patrol' && dist < 14) this._arrived(e);
       desired = Math.atan2(dz, dx);
@@ -2884,13 +3023,14 @@ export class Match extends EventTarget {
       desired = e.heading + 0.9; // loiter in a circle
     }
     const diff = angDiff(e.heading, desired);
-    const turn = clamp(diff, -turnRate * dt, turnRate * dt);
+    const turn = clamp(diff, -turnRate * tight * dt, turnRate * tight * dt);
     e.heading += turn;
-    e.bank += ((-turn / (turnRate * dt || 1)) * 0.5 - e.bank) * Math.min(1, dt * 3);
+    e.bank += ((-turn / (turnRate * tight * dt || 1)) * 0.5 - e.bank) * Math.min(1, dt * 3);
     e.x = clamp(e.x + Math.cos(e.heading) * speed * dt, -HALF + 4, HALF - 4);
     e.z = clamp(e.z + Math.sin(e.heading) * speed * dt, -HALF + 4, HALF - 4);
-    const want = Math.max(0, this.world.height(e.x, e.z)) + e.alt;
-    e.y += (want - e.y) * Math.min(1, dt * (e.order?.type === 'kamikaze' ? 3 : 1.5));
+    const bomb = o?.type === 'hbomb', want = Math.max(0, this.world.height(e.x, e.z)) + (bomb ? HIGH : e.alt);
+    const dy = (want - e.y) * Math.min(1, dt * (e.order?.type === 'kamikaze' ? 3 : 1.5)), most = (bomb || o?.dash ? CLIMB : 70) * dt;
+    e.y += clamp(dy, -most, most);
     e.moving = true;
   }
 
@@ -3367,8 +3507,11 @@ export class Match extends EventTarget {
         const turn = angDiff(e._hd ?? e.heading, e.heading) / Math.max(dt, 0.01);
         e._hd = e.heading;
         e.lean = (e.lean || 0) + (clamp(turn * 0.1, -0.1, 0.1) - (e.lean || 0)) * Math.min(1, dt * 1.5);
-        m.rotation.x = Math.sin(t * 0.9) * 0.045 * k - e.lean;
-        m.rotation.z = Math.sin(t * 0.63) * 0.022 * k;
+        // waves from explosions and tsunamis lift it, tip it and leave it rocking
+        const r = this.swell.ride(e, dt);
+        m.rotation.x = Math.sin(t * 0.9) * 0.045 * k - e.lean + r.roll + Math.sin(t * 1.9) * r.sway * 1.3;
+        m.rotation.z = Math.sin(t * 0.63) * 0.022 * k + r.pitch + Math.sin(t * 1.45 + 1) * r.sway * 0.55;
+        e.obj.position.y += r.y;
         e.depth = (e.depth || 0) + ((e.dived ? -1.8 : 0) - (e.depth || 0)) * Math.min(1, dt * 1.2);
         m.position.y = e.depth + Math.sin(t * 0.75) * 0.1 * k;
       } else this._onSlope(e, dt);

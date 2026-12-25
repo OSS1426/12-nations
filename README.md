@@ -4,7 +4,7 @@ A 3D, mobile-friendly, real-time geopolitical strategy game for the browser, bui
 
 Developer: **Omar Sharkia**.
 
-This is **build 10**: Solo Mode against the computer (Easy, Normal or Hard) for signed-in players, a Tutorial, accounts and lobbies on Google Sheets, and live Rivals battles for 2 to 12 players. Leaderboards under Solo and Rivals show the fastest wins and the fewest units lost (top 12, the 12 nations, and the rivals you have played). Rivals have a chat that translates every message into the language of the reader, and alliances with a secret chat. The Tutorial has lessons, a drill for every unit and building, and a field guide. Every battle has its own randomly drawn land, from island chains to one shared continent without a sea, with seasons, weather, terrain that breaks under missiles, tsunamis, and one super weapon per nation. The interface speaks English, Arabic, Hebrew and Thai. Players keep 3 saved battles on the game server, plus an auto save every 5 minutes, and can load them on any device. Rivals matches are saved the same way: the same group can stop and carry on another day. Every unit, building and rocket is a detailed 3D model made by the game itself, with working turrets, silo doors and launch rails, smoke, fire and wrecks. Graphics have four quality levels (Low, Medium, High, Ultra) plus Auto. It has music and sound effects, an opening cinematic (`media/12-nations-intro.mp4` is the same intro as a video), and the back button behaves like an app's: it never leaves the game without asking. See `3d_geopolitical_strategy_game_design_prompt.md` for the full brief.
+This is **build 11**: Solo Mode against the computer (Easy, Normal or Hard) for signed-in players, a Tutorial, accounts and lobbies on Google Sheets, and live Rivals battles for 2 to 12 players. Leaderboards under Solo and Rivals show the fastest wins and the fewest units lost (top 12, the 12 nations, and the rivals you have played). Rivals have a chat that translates every message into the language of the reader, and alliances with a secret chat. The Tutorial has lessons, a drill for every unit and building, and a field guide. Every battle has its own randomly drawn land, from island chains to one shared continent without a sea, with seasons, weather, terrain that breaks under missiles, tsunamis, and one super weapon per nation. The interface speaks English, Arabic, Hebrew and Thai. Players keep 3 saved battles on the game server, plus an auto save every 5 minutes, and can load them on any device. Rivals matches are saved the same way: the same group can stop and carry on another day. Every unit, building and rocket is a detailed 3D model made by the game itself, with working turrets, silo doors and launch rails, smoke, fire and wrecks. Graphics have four quality levels (Low, Medium, High, Ultra) plus Auto. It has music and sound effects, an opening cinematic (`media/12-nations-intro.mp4` is the same intro as a video), and the back button behaves like an app's: it never leaves the game without asking. See `3d_geopolitical_strategy_game_design_prompt.md` for the full brief.
 
 It runs in Chrome, Edge, Firefox, Safari (Mac, iPhone and iPad) and Samsung Internet. On iPhone, Safari has no full screen for web pages: add the game to the Home Screen (Share > Add to Home Screen) and it opens full screen.
 
@@ -35,7 +35,7 @@ Without a server the game runs offline: players are guests and only Solo works. 
 3. **Deploy > New deployment > Web app**, with **Execute as: Me** and **Who has access: Anyone**.
 4. Paste the Web app URL (ending in `/exec`) into `apiUrl` in `js/config.js`.
 
-After changing the script, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same. The script last changed in **build 9** (chat with translation, and the language chosen at sign-up); build 10 uses the same one. If yours is older, paste the new file over the old one and publish a new version this way. Existing tabs are kept; a missing column or tab is added by itself.
+After changing the script, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same. The script last changed in **build 9** (chat with translation, and the language chosen at sign-up); builds 10 and 11 use the same one. If yours is older, paste the new file over the old one and publish a new version this way. Existing tabs are kept; a missing column or tab is added by itself.
 
 What the server does:
 
@@ -79,9 +79,13 @@ Buttons are icons with short labels. Hover (or press and hold on a phone) to rea
 - **Salvos:** Tomahawks (carrier), HPM (secret missile base), ballistic missiles and the nuclear submarine fire several at once. Set how many with − and +, tap one or more targets, then **Fire N**.
 - **Full Attack** (left rail): every unit and facility that can reach the spot you tap attacks it with its basic weapon, keeping to about three quarters of your money. Nuclear and hydrogen bombs are never part of it.
 - **Recall air** (left rail, or **Base** on selected aircraft): aircraft fly to the nearest airbase or carrier with room and stay parked to save fuel. If that base or carrier drops to 20% health, its aircraft scramble.
+- **Deploy air** (left rail, shown while aircraft are parked; or **Deploy** on the airbase, the carrier or the selected aircraft): parked aircraft take off again and stay selected, so the next tap sends them on their way.
+- **Select** (left rail, or Q): picks units of different kinds for one group. Tap units, drag a box around them or add whole kinds from the list, then **Done**. Two fingers still move the map.
+- **Medics and supply ships** repair everything in a circle of 32 and 72 m by themselves, and go to damaged units nearby when they have no orders.
 - **Nuclear weapons** need enriched uranium (U-235) from a **Uranium mine** and an **Enrichment plant**, cost far more, and each launcher can fire one every 30 minutes. It takes **3 ABMs launched together** to stop a nuclear missile: the first two open its shield, only the third destroys it. A blast leaves a crater with rubble and a radioactive zone for 10 seconds.
 - **Atomic bomb** (stealth bomber, nuclear nations): $18,500, stronger than a nuclear missile and weaker than the hydrogen bomb.
-- **Hydrogen bomb** (stealth bomber, nuclear nations): $22,000, twice a nuclear missile's blast with several shockwaves. The bomber has to fly over the target.
+- **Hydrogen bomb** (stealth bomber, nuclear nations): $22,000, twice a nuclear missile's blast with several shockwaves. The bomber has to fly over the target; it drops the bomb from high up on a parachute and gets away at full speed.
+- **Clearing the area:** as soon as a nuclear weapon or a super weapon is on its way, units and ships of both sides leave the danger area as fast as they can and return when it is safe. Your own orders come first.
 - **Sea mines:** a corvette lays a mine every half ship-width ($200 each) along a course you draw on the sea, with curves. Only you see your mines (faint red flashes), and the corvette replaces any that go off. A **Minesweeper (MSS)** finds and clears enemy mines for $400 each.
 - **Gas:** each map has 2 gas fields at sea per player, shown by bubbles that aircraft and ships find. A supply ship builds a rig on a field, and up to 3 gas carriers ship the gas to your shipyard for $5,000 a load.
 - **Drone boats** (shipyard): like armed drones, at sea.
@@ -90,12 +94,12 @@ Buttons are icons with short labels. Hover (or press and hold on a phone) to rea
 - **Hack** (university): answer a question about a rival's forces right now. A correct answer shuts their power plants and blinds their air defence for 1 minute.
 - **Reloads:** each launcher needs 3 minutes for its next ballistic missile, 5 for hypersonic missiles, 10 for a MIRV and 30 for a nuclear missile.
 - **Nuclear submarine:** torpedoes with twice the power of the small submarine's, 2 Tomahawks, 6 ballistic missiles and one nuclear missile.
-- **Population and buildings:** the top bar counts both. Every unit counts as population: soldiers, vehicles, ships and aircraft. The Capitol has homes for 60, each **House** 10 and each **Residential complex** 40, up to 200; at most 50 buildings. Losing homes frustrates people, which lowers stability and slows unit production.
+- **Population and buildings:** the top bar counts both. Every unit counts as population: soldiers, vehicles, ships and aircraft. The Capitol has homes for 60, each **House** 10 and each **Residential complex** 40, up to 200; at most 70 buildings. Losing homes frustrates people, which lowers stability and slows unit production.
 - **The land:** every battle draws its own: lands across the sea, island chains, one great continent, an inland sea, two lands along a strait, or one shared land with no sea at all. Maps are 960 to 1,440 m wide, more players get more room (build 9: 640 m). The Tutorial keeps the old map.
-- **Seasons and weather:** the season changes every 7 minutes and changes the harvest. Rain, thunderstorms, heat waves, snow, blizzards and fog change speed, sight, food, water and fuel; nations used to a climate feel half of it. Tap the weather in the top bar to see its effect and what comes next. A forecast is shown 25 seconds ahead.
-- **Terrain damage:** missiles and bombs dig craters, wear mountains down step by step until they are flat, and push the beach back. Buildings whose ground slides into the sea are lost.
-- **Tsunami:** heavy missiles that hit the sea in one area add up; enough of them, or one nuclear missile, raise a wave that floods low land, wrecks what stands on the beach and batters ships. Everyone in its way gets a warning with a countdown.
-- **Super weapons** (the star on the left rail): one per nation, once in a match, for 5,000 each of water, food, oil and minerals. The button fills up, then glows light blue and a pop-up tells you. Choose an opponent, tap the target, press Fire. A capitol at full strength survives it with a quarter of its strength.
+- **Seasons and weather:** each season arrives with its own weather, followed by 10 calm minutes, and changes the harvest. Rain, thunderstorms, heat waves, snow, blizzards and fog change speed, sight, food, water and fuel; nations used to a climate feel half of it. Tap the weather in the top bar to see its effect and what comes next. A forecast is shown 25 seconds ahead.
+- **Terrain damage:** every weapon marks land and sea by its power: missiles and bombs dig craters, raise columns of water and rings of waves, wear mountains down step by step until they are flat, and push the beach back. Buildings whose ground slides into the sea are lost.
+- **Tsunami:** heavy missiles that hit the sea in one area add up; enough of them, or one nuclear missile, raise a wave that floods low land, wrecks what stands on the beach, and lifts, turns and carries ships away. Everyone in its way gets a warning with a countdown.
+- **Super weapons** (the target with the bolt on the left rail): one per nation, once in a match, for 5,000 each of water, food, oil and minerals. The button fills up, then glows light blue and a pop-up tells you. Choose an opponent, tap the target, press Fire. A capitol at full strength survives it with a quarter of its strength.
 - **Building sites:** the ground under a building is levelled. Slopes too steep to level are refused.
 - **Ships** plan a route through open water, steer round land and round each other, and each gets its own berth at the end. A spot on land sends them to the nearest water.
 - **Meeting a rival:** when you find another player's land, their name appears over it and on the Target Map.
@@ -140,6 +144,16 @@ Buttons are icons with short labels. Hover (or press and hold on a phone) to rea
 
 Texts, radius and timing are in `js/data/supers.js`, the damage in `js/game/supers.js`.
 
+### Solo levels
+
+The computer plays by your rules, prices and limits at every level. What changes is how well it thinks.
+
+| Level | How it plays |
+| --- | --- |
+| Easy | One attack at a time by land or air, grows slowly, a second capitol only late |
+| Normal | Land, sea, air and landings, two operations at once; builds what beats your army, rebuilds what it loses, pulls beaten units back to repair, second capitol from about 8 minutes |
+| Hard | A war economy and up to three capitols, layered air and missile defence, up to four operations at once with a second group from the side, missile volleys, nuclear weapons, landings and paratroopers. It remembers which kind of attack worked. Hit hard, it strikes back while it rebuilds, and it gives up only when it can no longer build or fight |
+
 ### Power modes
 
 - **Equal Mode:** identical resources, mirrored land, the same five buildings and five units for everyone.
@@ -162,7 +176,10 @@ js/game/tsunami.js    tsunamis: waves, floods, warnings
 js/game/supers.js     super weapons: rules and damage (texts in js/data/supers.js)
 js/game/superfx.js    super weapons: how they look
 js/game/match.js      simulation: economy, combat, sensors, projectiles
-js/game/ai.js         Solo Mode opponent
+js/game/ai.js         Solo Mode opponent: economy, building, army, defence and the levels
+js/game/ai-war.js     its operations: land, sea, air, landings, missiles
+js/game/evac.js       units and ships clear the area before a nuclear or super weapon
+js/game/swell.js      waves from explosions and tsunamis, and how ships ride them
 js/game/naval.js      sea routes and ship steering
 js/game/camera.js     strategy camera and 360° follow camera
 js/game/planner.js    battle planner

@@ -12,7 +12,11 @@ export const SEASONS = {
   winter: { name: 'Winter', text: 'Little grows, and snow slows the armour.', food: 0.82 },
 };
 const ORDER = Object.keys(SEASONS);
-export const SEASON_TIME = 420; // seconds
+// The battle opens in calm weather. After FIRST seconds a new season arrives
+// and brings its weather (SPELL seconds of it), then the sky stays calm for
+// CALM seconds until the next season does the same.
+export const FIRST = 300, SPELL = 90, CALM = 600; // seconds
+export const SEASON_TIME = SPELL + CALM;
 
 // What each kind of weather does at full strength. `hardy`: nations from this
 // climate feel only half of it.
@@ -49,16 +53,16 @@ export class Weather {
     this.update(0);
   }
 
-  seasonAt(t) { return ORDER[(this.first + Math.floor(t / SEASON_TIME)) % 4]; }
+  seasonAt(t) { return ORDER[(this.first + Math.max(0, Math.floor((t - FIRST) / SEASON_TIME) + 1)) % 4]; }
 
   // The plan is drawn up as time goes by, always in the same order.
   _plan(until) {
     const last = () => this.spells[this.spells.length - 1];
     while (!last() || last().from < until) {
-      const from = (last()?.to ?? 20) + this.rng.range(45, 100), season = this.seasonAt(from), w = LIKELY[season];
+      const from = last() ? last().from + SEASON_TIME : FIRST, w = LIKELY[this.seasonAt(from + 1)];
       let r = this.rng.next() * Object.values(w).reduce((s, v) => s + v, 0), kind = 'rain';
       for (const [id, v] of Object.entries(w)) { r -= v; if (r <= 0) { kind = id; break; } }
-      this.spells.push({ from, to: from + this.rng.range(55, 105), kind });
+      this.spells.push({ from, to: from + SPELL, kind });
     }
   }
 
