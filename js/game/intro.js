@@ -29,7 +29,7 @@ export class Intro {
     this.started = false;
     this.finished = false;
     this.match = new Match({
-      scene, mode: 'real', seed,
+      scene, mode: 'real', seed, map: 1,
       players: [{ nationId: 'aquila', local: true }, { nationId: 'boreal', ai: true }],
     });
     const m = this.match;

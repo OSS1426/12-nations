@@ -8,6 +8,7 @@
 import { api } from '../net/api.js';
 
 export const SLOTS = 3;
+const AUTO = 0; // the auto save every 5 minutes: signed-in players can load it on any device
 
 const localKey = (player, slot) => `12n-slot:${player?.nickname || 'guest'}:${slot}`;
 const cloud = () => api.online() && api.signedIn();
@@ -44,12 +45,14 @@ async function unpack(str) {
   return JSON.parse(await new Response(stream).text());
 }
 
-// [{ slot, empty } | { slot, summary, savedAt }] for slots 1..3
+// [{ slot, empty } | { slot, summary, savedAt }] for slots 1..3, then the online
+// auto save ({ slot: 0, auto: true, ... }) if there is one.
 export async function listSlots() {
   const out = Array.from({ length: SLOTS }, (_, i) => ({ slot: i + 1, empty: true }));
   if (cloud()) {
     const { saves } = await api.call('listSaves');
     for (const s of saves || []) {
+      if (Number(s.slot) === AUTO) { out.push({ slot: AUTO, auto: true, summary: s.summary || {}, savedAt: Number(s.savedAt) || 0 }); continue; }
       const i = Number(s.slot) - 1;
       if (i >= 0 && i < SLOTS) out[i] = { slot: i + 1, summary: s.summary || {}, savedAt: Number(s.savedAt) || 0 };
     }
@@ -81,6 +84,34 @@ export async function saveSlot(slot, save) {
     throw new Error('This browser has no room left to save. Free some space or sign in to save online.');
   }
 }
+
+// Every 5 minutes: the running Solo battle goes online, for signed-in players.
+export async function autoSave(save) {
+  if (!cloud()) return false;
+  await api.call('putSave', { slot: AUTO, data: await pack(save), summary: summarize(save) });
+  return true;
+}
+export async function dropAutoSave() {
+  if (cloud()) await api.call('deleteSave', { slot: AUTO });
+}
+
+// ---- Rivals matches: the host's browser saves the whole match on the game
+// server, so the same group can carry on after a lost connection or another day.
+export async function saveMatch(code, save) {
+  return api.call('putMatch', { code, data: await pack(save), summary: { minutes: save.summary?.minutes || 0, alive: save.players.map((p) => (p.alive ? 1 : 0)) } });
+}
+export async function loadMatch(code) {
+  try {
+    const { data } = await api.call('getMatch', { code });
+    return await unpack(data);
+  } catch (err) {
+    // nothing saved yet, or a game server from before build 8
+    if (err.code === 'not_found' || err.code === 'bad_request') return null;
+    throw err;
+  }
+}
+export async function listMatches() { return (await api.call('listMatches')).matches || []; }
+export async function endMatch(code) { return api.call('endMatch', { code }); }
 
 export async function loadSlot(slot) {
   if (cloud()) {

@@ -1,4 +1,4 @@
-import { NUCLEAR, HBOMB } from './buildings.js';
+import { NUCLEAR, HBOMB, ATOMIC, RELOAD } from './buildings.js';
 
 // Unit catalogue. Numbers are the Equal Mode baseline; Real Mode scales them
 // per nation (see nations.js -> unitModifiers). Every shot, launch and unit
@@ -72,7 +72,7 @@ export const UNITS = {
     hp: 460, armor: 0.2, speed: 6, vision: 30,
     cost: { treasury: 1800, minerals: 260, oil: 60 }, build: 24, from: ['factory'],
     upkeep: { treasury: 0.8, oil: 0.03 }, oilUse: 0.1,
-    ability: { id: 'ballistic', name: 'Launch ballistic missile', range: 420, dmg: 650, splash: 18, cost: { treasury: 1500, minerals: 240, oil: 80 }, cooldown: 40, targeted: true },
+    ability: { id: 'ballistic', name: 'Launch ballistic missile', range: 420, dmg: 650, splash: 18, cost: { treasury: 1500, minerals: 240, oil: 80 }, cooldown: RELOAD.ballistic, targeted: true },
   },
 
   // ----------------------------------------------------------------- naval
@@ -116,26 +116,28 @@ export const UNITS = {
       { id: 'torpedo', name: 'Heavy torpedo', range: 120, dmg: 420, splash: 6, cost: { treasury: 180, minerals: 25 }, cooldown: 14, targeted: true, sea: true },
       { id: 'cruise', name: 'Fire cruise missile', range: 255, dmg: 240, splash: 8, cost: { treasury: 450, minerals: 60, oil: 20 }, cooldown: 24, targeted: true, surfaced: true },
       { id: 'slbm_refit', name: 'Refit: ballistic missiles', upgrade: true, grants: 'slbm', cost: { treasury: 2400, minerals: 380, oil: 80 }, cooldown: 0, desc: 'One-time refit that adds an underwater ballistic missile launch' },
-      { id: 'slbm', name: 'Launch ballistic missile', range: 520, dmg: 620, splash: 17, cost: { treasury: 1500, minerals: 240, oil: 80 }, cooldown: 45, targeted: true, locked: true },
+      { id: 'slbm', name: 'Launch ballistic missile', range: 520, dmg: 620, splash: 17, cost: { treasury: 1500, minerals: 240, oil: 80 }, cooldown: RELOAD.ballistic, targeted: true, locked: true },
     ],
   },
   ssbn: {
     name: 'Nuclear submarine', domain: 'sea', cat: 'Strategic',
-    role: 'Big, quiet ballistic-missile submarine. Fires up to 6 ballistic missiles at once from under water, plus one nuclear missile every 30 minutes. One per nation.',
+    role: 'Big, quiet submarine. Its torpedoes hit twice as hard as the small submarine\'s; it also fires 2 Tomahawks, up to 6 ballistic missiles at once from under water, and one nuclear missile every 30 minutes. One per nation.',
     hp: 2600, armor: 0.4, speed: 6.5, vision: 42, stealth: 0.2, size: 1.7, unique: true,
-    weapon: { kind: 'torpedo', range: 46, dmg: 170, rof: 0.15, targets: 's', shotCost: { treasury: 60, minerals: 8 } },
+    weapon: { kind: 'torpedo', range: 75, dmg: 340, rof: 0.15, targets: 's', shotCost: { treasury: 100, minerals: 14 } },
     cost: { treasury: 14000, minerals: 1800, oil: 400 }, build: 70, from: ['shipyard'],
-    upkeep: { treasury: 3, oil: 0.1 }, oilUse: 0.15, nuclear: { ...NUCLEAR, name: 'Nuclear missile', range: 900, underwater: true },
+    upkeep: { treasury: 3, oil: 0.1 }, oilUse: 0.15, nuclear: { ...NUCLEAR, name: 'Nuclear missile', range: 2100, underwater: true },
     abilities: [
       { id: 'dive', name: 'Dive', offName: 'Surface', toggle: true, cost: {}, cooldown: 3, desc: 'Submerged: almost undetectable' },
-      { id: 'bm_salvo', name: 'Ballistic salvo', range: 720, dmg: 620, splash: 17, cost: { treasury: 1500, minerals: 240, oil: 80 }, cooldown: 150, targeted: true, salvo: 6, interval: 0.35, desc: 'Up to 6 ballistic missiles at once, at one target or several' },
+      { id: 'torpedo', name: 'Heavy torpedo', range: 130, dmg: 840, splash: 7, cost: { treasury: 320, minerals: 45 }, cooldown: 14, targeted: true, sea: true, desc: 'Twice the power of the small submarine\'s heavy torpedo' },
+      { id: 'tomahawk', name: 'Tomahawk pair', range: 320, dmg: 260, splash: 9, cost: { treasury: 450, minerals: 60, oil: 20 }, cooldown: 40, targeted: true, salvo: 2, interval: 0.4, underwater: true, desc: 'Up to 2 cruise missiles at once, also from under water' },
+      { id: 'bm_salvo', name: 'Ballistic salvo', range: 1100, dmg: 620, splash: 17, cost: { treasury: 1500, minerals: 240, oil: 80 }, cooldown: RELOAD.ballistic, targeted: true, salvo: 6, interval: 0.35, desc: 'Up to 6 ballistic missiles at once, at one target or several' },
     ],
   },
   supply_ship: {
     name: 'Supply & repair ship', domain: 'sea', cat: 'Naval',
     role: 'Repairs and resupplies ships around it, and builds gas rigs on gas fields you have found.',
     hp: 1250, armor: 0.25, speed: 8, vision: 38, size: 1.3,
-    heal: { rate: 26, radius: 24, domains: 'sea' },
+    heal: { rate: 26, radius: 36, domains: 'sea' },
     cost: { treasury: 1500, minerals: 220, oil: 120 }, build: 24, from: ['shipyard'],
     upkeep: { treasury: 0.8, oil: 0.08 }, oilUse: 0.2, seaBuilder: true,
   },
@@ -237,11 +239,11 @@ export const UNITS = {
   },
   stealth_bomber: {
     name: 'Stealth bomber', domain: 'air', cat: 'Air',
-    role: 'Nearly invisible to radar. Drops a stick of 5 heavy bombs in a row. Nuclear nations can arm it with a hydrogen bomb.',
+    role: 'Nearly invisible to radar. Drops a stick of 5 heavy bombs in a row. Nuclear nations can arm it with an atomic bomb or a hydrogen bomb.',
     hp: 900, armor: 0.2, speed: 30, vision: 42, fuel: 130, stealth: 0.3, flares: 2,
     weapon: { kind: 'bomb', range: 14, dmg: 300, splash: 12, rof: 0.1, stick: 5, targets: 'gs', shotCost: { treasury: 260, minerals: 40 } },
     cost: { treasury: 5000, minerals: 600, oil: 200 }, build: 40, from: ['airbase'],
-    upkeep: { treasury: 2 }, oilUse: 0.5, hbomb: HBOMB,
+    upkeep: { treasury: 2 }, oilUse: 0.5, bombs: [ATOMIC, HBOMB],
   },
 };
 

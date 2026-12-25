@@ -3,9 +3,7 @@
 // Target Map. Radar does not lift fog: it only reveals contacts.
 
 import * as THREE from 'three';
-import { GRID, CELL, WORLD_SIZE } from './world.js';
-
-const HALF = WORLD_SIZE / 2;
+import { GRID, CELL, HALF } from './grid.js';
 
 export class FogOfWar {
   constructor() {

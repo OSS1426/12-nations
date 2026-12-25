@@ -17,11 +17,12 @@ import { UNITS } from '../data/units.js';
 import { BUILDINGS, MAX_POPULATION, MAX_CAPITOLS, CAPITOL_SPACING } from '../data/buildings.js';
 import { makeRng } from '../util/rng.js';
 import { MARKET } from '../data/resources.js';
+import { SUPER_COST } from '../data/supers.js';
 
 export const LEVELS = {
   easy: { naval: false, firstWave: 300, waveGap: 150, waveValue: 5500, think: 1.2, nuke: 0.15, strikes: ['nuclear', 'mirv', 'ballistic', 'slbm', 'cruise'] },
   normal: { naval: true, firstWave: 270, waveGap: 135, waveValue: 5000, think: 1.1, nuke: 0.2, strikes: ['nuclear', 'mirv', 'ballistic', 'slbm', 'bm_salvo', 'cruise', 'tomahawk'] },
-  hard: { naval: true, firstWave: 210, waveGap: 105, waveValue: 4200, think: 0.9, nuke: 0.45, all: true, strikes: ['hbomb', 'nuclear', 'hpm', 'mirv', 'bm_salvo', 'ballistic', 'slbm', 'tomahawk', 'cruise'] },
+  hard: { naval: true, firstWave: 210, waveGap: 105, waveValue: 4200, think: 0.9, nuke: 0.45, all: true, strikes: ['hbomb', 'abomb', 'nuclear', 'hpm', 'mirv', 'bm_salvo', 'ballistic', 'slbm', 'tomahawk', 'cruise'] },
 };
 
 export class AIController {
@@ -56,6 +57,19 @@ export class AIController {
 
   enemies() { return this.m.players.filter((q) => q.alive && q !== this.p); }
 
+  // The super weapon goes where the most valuable targets we know of stand together.
+  superStrike() {
+    const m = this.m, p = this.p, R = m.supers.def(p.index).r * 0.75;
+    const known = [...p.known.values()].filter((k) => m.foes(k.owner, p.index) && m.players[k.owner].alive);
+    let best = null, top = 0;
+    for (const a of known) {
+      let v = 0;
+      for (const b of known) if (Math.hypot(a.x - b.x, a.z - b.z) < R) v += b.defId === 'capitol' ? 9000 : BUILDINGS[b.defId]?.cost?.treasury || 500;
+      if (v > top && m.supers.check(p.index, a.x, a.z).ok) { top = v; best = a; }
+    }
+    if (best && top > 5000) m.superWeapon(p.index, best.x, best.z);
+  }
+
   think() {
     const m = this.m, p = this.p;
     const mine = m.entitiesOf(p.index);
@@ -76,11 +90,15 @@ export class AIController {
 
     // ---- world market: turn surpluses into money, cover shortfalls
     for (const k of Object.keys(MARKET)) {
-      const floor = k === 'oil' || k === 'minerals' ? 900 : 700;
+      // normal and hard: later on, save up for the super weapon
+      const goal = SUPER_COST[k] && this.L.naval && !p.superUsed && !this.passive && time > (this.L.all ? 600 : 900) ? SUPER_COST[k] + 150 : 0;
+      const floor = Math.max(goal, k === 'oil' || k === 'minerals' ? 900 : 700);
       if (p.stocks[k] > floor + 200) m.trade(p.index, k, Math.min(3, Math.floor((p.stocks[k] - floor) / 100)));
       else if (p.shortages.has(k) && p.stocks.treasury > 1500) m.trade(p.index, k, -1);
       else if (p.stocks[k] < 350 && p.stocks.treasury > 2600) m.trade(p.index, k, -2);
+      else if (goal && p.stocks[k] < goal && p.stocks.treasury > (this.L.all ? 7000 : 10000)) m.trade(p.index, k, -3);
     }
+    if (!this.passive && m.supers.ready(p.index)) this.superStrike();
 
     // ---- construction: urgent needs first, then the nation's build-up plan
     const urgent = [];
@@ -123,6 +141,7 @@ export class AIController {
       // spread the government out: a second capitol (and a third on hard)
       ['capitol', !this.passive && this.L.naval && time > 540 && p.stocks.treasury > 11000 ? Math.min(MAX_CAPITOLS, this.L.all ? 3 : 2) : 0],
     ];
+    if (!m.world.hasSea) for (const row of plan) if (row[0] === 'shipyard') row[0] = s.air >= 55 ? 'sam_site' : 'airbase';
     const building = (id) => mine.some((e) => e.defId === id && !e.constructed);
     const wanted = [...urgent.filter((id) => !building(id)).map((id) => [id, count(id) + 1]), ...plan].filter(([id, n]) => count(id) < n);
     this.saving = wanted.length ? BUILDINGS[wanted[0][0]].cost : null;
@@ -216,7 +235,7 @@ export class AIController {
     }
 
     // ---- gas: search the sea for bubbles, then build a rig with a supply ship
-    if (!this.passive && time > this.nextGasScout && (p.gasFound?.size || 0) < 2) {
+    if (!this.passive && m.gasFields.length && time > this.nextGasScout && (p.gasFound?.size || 0) < 2) {
       this.nextGasScout = time + 60;
       const scout = mine.find((e) => e.kind === 'unit' && !e.order && (e.defId === 'drone_boat' || e.defId === 'drone' || e.defId === 'corvette' || e.defId === 'aewc'));
       if (scout) {
@@ -275,7 +294,7 @@ export class AIController {
           if (!ab || ab.cd > 0 || ab.locked) continue;
           if (abId === 'nuclear' && (time < (this.L.all ? 600 : 900) || p.stability < 50 || !this.rng.chance(this.L.nuke * 0.2))) continue;
           if (abId === 'mirv' && (time < 600 || this.rng.chance(0.5))) continue;
-          if (abId === 'hbomb' && (time < 900 || p.stability < 50 || !this.rng.chance(this.L.nuke * 0.1))) continue;
+          if ((abId === 'hbomb' || abId === 'abomb') && (time < 900 || p.stability < 50 || !this.rng.chance(this.L.nuke * 0.1))) continue;
           if (e.kind === 'building' && !e.constructed) continue;
           if (ab.surfaced && e.dived) continue;
           const t = targets.find((k) => Math.hypot(k.x - e.x, k.z - e.z) < ab.range);

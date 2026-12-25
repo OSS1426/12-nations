@@ -11,7 +11,6 @@ import { CONFIG } from '../config.js';
 
 const ICE = CONFIG.iceServers || [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
 const CHUNK = 48000;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class NetLink extends EventTarget {
   // peers: seat numbers this player talks to (host: every client; client: [0])
@@ -30,6 +29,7 @@ export class NetLink extends EventTarget {
     this.lastOk = performance.now();
     this.lastHeard = new Map(peers.map((p) => [p, performance.now()]));
     this.running = false;
+    this.chat = null; // { after, lang() }: set by net/chat.js, whose messages come with the relay's answers
     this.stats = { relayIn: 0, relayOut: 0, directIn: 0, directOut: 0 };
   }
 
@@ -46,6 +46,10 @@ export class NetLink extends EventTarget {
     for (const d of this.direct.values()) { try { d.pc.close(); } catch { /* already closed */ } }
     this.direct.clear();
   }
+
+  // Don't wait for the next turn: ask the relay now.
+  poke() { this._wake?.(); }
+  _nap(ms) { return new Promise((r) => { const t = setTimeout(r, ms); this._wake = () => { clearTimeout(t); r(); }; }); }
 
   isDirect(to) { return !!this.direct.get(to)?.open; }
 
@@ -70,7 +74,13 @@ export class NetLink extends EventTarget {
 
   _deliver(from, kind, data) {
     this.lastHeard.set(from, performance.now());
-    if (kind === 'hello') { this.dispatchEvent(new CustomEvent('hello', { detail: { from } })); if (this.host && data?.rtc && this.useRtc) this._offer(from); return; }
+    if (kind === 'hello') {
+      this.dispatchEvent(new CustomEvent('hello', { detail: { from } }));
+      if (this.host) { if (data?.rtc && this.useRtc) this._offer(from); }
+      // the host came back after a refresh: answer, so it opens a direct connection again
+      else if (!data?.reply) { this._closeDirect(from); this.send(from, 'hello', { rtc: this.useRtc, reply: 1 }, false, true); }
+      return;
+    }
     if (kind === 'rtc-offer') { this._answer(from, data); return; }
     if (kind === 'rtc-answer') { this._accept(from, data); return; }
     if (kind === 'ping') return;
@@ -84,7 +94,7 @@ export class NetLink extends EventTarget {
       const out = this.queue.splice(0, 40);
       const relayed = this.peers.some((p) => !this.isDirect(p));
       try {
-        const res = await api.call('relay', { code: this.code, seat: this.seat, token: this.token, out: out.map(({ to, k, d, latest }) => ({ to, k, d, latest: latest ? 1 : 0 })), after: this.after });
+        const res = await api.call('relay', { code: this.code, seat: this.seat, token: this.token, out: out.map(({ to, k, d, latest }) => ({ to, k, d, latest: latest ? 1 : 0 })), after: this.after, ...(this.chat ? { chat: this.chat.after, lang: this.chat.lang() } : {}) });
         this.lastOk = performance.now();
         this.stats.relayOut += out.length;
         if (this.lost) { this.lost = false; this.dispatchEvent(new Event('restored')); }
@@ -99,6 +109,7 @@ export class NetLink extends EventTarget {
             this._deliver(from, k, data);
           }
         }
+        if (res.chat?.length) this.dispatchEvent(new CustomEvent('chat', { detail: { list: res.chat, now: res.t } }));
         wait = relayed || this.queue.length ? 200 : 1800;
       } catch (err) {
         // put the messages back (newer snapshots win) and try again shortly
@@ -110,13 +121,13 @@ export class NetLink extends EventTarget {
         }
         wait = Math.min(4000, wait * 2 + 300);
       }
-      await sleep(wait);
+      await this._nap(wait);
     }
   }
 
   _watch() {
     const now = performance.now();
-    if (!this.lost && now - this.lastOk > 25000 && !this.peers.every((p) => this.isDirect(p))) {
+    if (!this.lost && now - this.lastOk > 12000 && !this.peers.every((p) => this.isDirect(p))) {
       this.lost = true;
       this.dispatchEvent(new Event('lost'));
     }

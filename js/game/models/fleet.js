@@ -70,7 +70,7 @@ class Batch {
   }
 }
 
-class Fleet {
+export class Fleet {
   constructor() {
     this.models = new Set();
     this.batches = new Map();

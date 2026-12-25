@@ -60,6 +60,10 @@ export const ATMOS = {
   uAtmosT: { value: 0 },
   uCloudTex: { value: cloudTexture() },
   uCloudK: { value: 1 },
+  uSeason: { value: new THREE.Vector4() }, // snow cover, autumn leaves, drought, wet ground (0 to 1)
+  uGloom: { value: 0 }, // closed cloud cover
+  uStorm: { value: 0 }, // wind and rough sea
+  uFlash: { value: 0 }, // lightning
   uCloudShift: { value: new THREE.Vector2(SKY.sunDir.x / SKY.sunDir.y * CLOUD_HEIGHT, SKY.sunDir.z / SKY.sunDir.y * CLOUD_HEIGHT) },
 };
 
@@ -69,6 +73,9 @@ uniform sampler2D uCloudTex;
 uniform float uCloudK;
 uniform float uAtmosT;
 uniform vec2 uCloudShift;
+uniform vec4 uSeason;
+uniform float uGloom;
+uniform float uStorm;
 float cloudCover(vec2 p) {
   vec2 uv = p * 0.0021 + vec2(uAtmosT * 0.0042, uAtmosT * 0.0017);
   float n = texture2D(uCloudTex, uv).r * 0.7 + texture2D(uCloudTex, uv * 2.7 + vec2(0.37, 0.61)).r * 0.3;
@@ -76,7 +83,7 @@ float cloudCover(vec2 p) {
 }
 float cloudShade(vec3 w) {
   if (uCloudK <= 0.0) return 1.0;
-  return 1.0 - cloudCover(w.xz + uCloudShift * (1.0 - w.y / ${CLOUD_HEIGHT.toFixed(1)})) * 0.4 * uCloudK;
+  return 1.0 - cloudCover(w.xz + uCloudShift * (1.0 - w.y / ${CLOUD_HEIGHT.toFixed(1)})) * 0.4 * uCloudK * (1.0 - 0.75 * uGloom);
 }
 `;
 
@@ -86,6 +93,9 @@ export function withCloudShade(shader, worldVar = 'vCloudW') {
   shader.uniforms.uCloudK = ATMOS.uCloudK;
   shader.uniforms.uAtmosT = ATMOS.uAtmosT;
   shader.uniforms.uCloudShift = ATMOS.uCloudShift;
+  shader.uniforms.uSeason = ATMOS.uSeason;
+  shader.uniforms.uGloom = ATMOS.uGloom;
+  shader.uniforms.uStorm = ATMOS.uStorm;
   if (worldVar === 'vCloudW') {
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vCloudW;')
@@ -108,12 +118,12 @@ function skyMaterial(sun = 1, clouds = true) {
     side: THREE.BackSide, depthWrite: false, fog: false,
     uniforms: {
       zenith: { value: SKY.zenith }, horizon: { value: SKY.horizon }, ground: { value: SKY.ground }, sunDir: { value: SKY.sunDir }, sunK: { value: sun },
-      uCloudTex: ATMOS.uCloudTex, uAtmosT: ATMOS.uAtmosT, uSkyClouds: { value: clouds ? 1 : 0 }, uCloudK: ATMOS.uCloudK,
+      uCloudTex: ATMOS.uCloudTex, uAtmosT: ATMOS.uAtmosT, uSkyClouds: { value: clouds ? 1 : 0 }, uCloudK: ATMOS.uCloudK, uGloom: clouds ? ATMOS.uGloom : { value: 0 }, uFlash: ATMOS.uFlash,
     },
     vertexShader: `varying vec3 vDir;
       void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w; }`,
     fragmentShader: `uniform vec3 zenith; uniform vec3 horizon; uniform vec3 ground; uniform vec3 sunDir; uniform float sunK;
-      uniform sampler2D uCloudTex; uniform float uAtmosT; uniform float uSkyClouds; uniform float uCloudK;
+      uniform sampler2D uCloudTex; uniform float uAtmosT; uniform float uSkyClouds; uniform float uCloudK; uniform float uGloom; uniform float uFlash;
       varying vec3 vDir;
       void main() {
         vec3 d = normalize(vDir);
@@ -130,6 +140,15 @@ function skyMaterial(sun = 1, clouds = true) {
           vec3 cloud = mix(vec3(0.68, 0.73, 0.8), vec3(1.04, 1.02, 0.98), clamp(lit - n * 0.35, 0.0, 1.0));
           col = mix(col, cloud, c * 0.9);
           disc *= 1.0 - c;
+        }
+        if (uGloom > 0.0) { // a closed, moving ceiling of cloud
+          vec2 gv = d.xz / (max(h, 0.0) + 0.16) * 0.42 + vec2(uAtmosT * 0.011, uAtmosT * 0.004);
+          float gn = texture2D(uCloudTex, gv).r * 0.65 + texture2D(uCloudTex, gv * 2.3 + 0.4).r * 0.35;
+          vec3 roof = mix(vec3(0.17, 0.2, 0.24), vec3(0.5, 0.55, 0.6), smoothstep(0.25, 0.75, gn));
+          roof = mix(vec3(0.46, 0.51, 0.56), roof, smoothstep(0.0, 0.3, h));
+          col = mix(col, roof, uGloom * 0.92);
+          glow *= 1.0 - uGloom; disc *= 1.0 - uGloom;
+          col += vec3(0.7, 0.78, 1.0) * uFlash * (0.25 + gn) * smoothstep(-0.05, 0.2, h);
         }
         col += glow + disc;
         gl_FragColor = vec4(col, 1.0);
@@ -220,12 +239,54 @@ export function setupScene(renderer, scene) {
   };
   quality();
 
+  // Season and weather change the light, the air and the ground's colours.
+  const air = { fog: SKY.horizon.clone(), near: 760, far: 2300, sun: 1, hemi: 1, warm: 0, gloom: 0, storm: 0, haze: 0, season: new THREE.Vector4() };
+  const goal = { gloom: 0, storm: 0, haze: 0, warm: 0, season: new THREE.Vector4() };
+  const GREY = new THREE.Color('#8b98a3'), WHITE = new THREE.Color('#dfe6ea'), DUST = new THREE.Color('#e6d2ab');
+  const SUN = sun.color.clone(), HOT = new THREE.Color('#ffd79a'), _f = new THREE.Color();
+  let dressed = false;
+  // now: true sets it at once (a battle starts, or ends).
+  function mood(w, now = false) {
+    const k = w?.on ? w.k : 0, kind = w?.on ? w.kind : 'clear', s = w?.on ? w.season : '';
+    const is = (...a) => (a.includes(kind) ? k : 0);
+    goal.gloom = Math.max(is('storm') * 0.95, is('blizzard') * 0.85, is('rain') * 0.7, is('snow') * 0.6, is('fog') * 0.55);
+    goal.storm = Math.max(is('storm'), is('blizzard') * 0.8, is('rain') * 0.3);
+    goal.haze = Math.max(is('fog'), is('blizzard') * 0.85, is('snow') * 0.35, is('storm') * 0.3, is('rain') * 0.22, is('heat') * 0.3);
+    goal.warm = is('heat');
+    goal.season.set(Math.max(s === 'winter' ? 0.55 : 0, is('blizzard'), is('snow') * 0.9), s === 'autumn' ? 1 : 0, Math.max(s === 'summer' ? 0.35 : 0, is('heat')), Math.max(is('storm'), is('rain') * 0.9));
+    if (now) { Object.assign(air, { gloom: goal.gloom, storm: goal.storm, haze: goal.haze, warm: goal.warm }); air.season.copy(goal.season); }
+    dressed = true;
+  }
+  function breathe(dt, camera) {
+    if (!dressed) return;
+    const a = 1 - Math.exp(-dt / 2.5), slow = 1 - Math.exp(-dt / 9);
+    for (const k of ['gloom', 'storm', 'haze', 'warm']) air[k] += (goal[k] - air[k]) * a;
+    air.season.lerp(goal.season, slow);
+    ATMOS.uSeason.value.copy(air.season);
+    ATMOS.uGloom.value = air.gloom < 0.004 ? 0 : air.gloom;
+    ATMOS.uStorm.value = air.storm;
+    const fl = ATMOS.uFlash.value;
+    ATMOS.uFlash.value = fl > 0.01 ? fl * Math.exp(-dt * 7) : 0;
+    sun.intensity = 2.75 * (1 - air.gloom * 0.72) * (1 + air.warm * 0.22);
+    sun.color.copy(SUN).lerp(HOT, air.warm * 0.8);
+    hemi.intensity = 1.35 * (1 - air.gloom * 0.12) + fl * (4.5 - 3.2 * air.season.x);
+    scene.environmentIntensity = 0.6 * (1 - air.gloom * 0.45);
+    // haze is measured from the camera, so the battlefield stays readable from high up
+    const c = Math.max(camera.position.y, 30), h = air.haze;
+    scene.fog.near = THREE.MathUtils.lerp(760, c * 0.55, Math.min(1, h * 1.4));
+    scene.fog.far = THREE.MathUtils.lerp(2300, c * 2.2 + 170, Math.min(1, h * 1.15));
+    _f.copy(GREY).lerp(WHITE, air.season.x);
+    scene.fog.color.copy(SKY.horizon).lerp(_f, Math.min(1, air.gloom * 1.1)).lerp(DUST, air.warm * 0.7);
+    scene.background.copy(scene.fog.color);
+  }
+
   const target = new THREE.Vector3();
   const fwd = new THREE.Vector3();
   return {
-    sun, hemi, sky, layer, quality,
+    sun, hemi, sky, layer, quality, mood,
     update(dt, camera) {
       ATMOS.uAtmosT.value += dt;
+      breathe(dt, camera);
       sky.position.copy(camera.position);
       // the cloud layer shows from high up only
       if (layer.visible) {

@@ -5,11 +5,13 @@
 import { icon } from '../ui/icons.js';
 import { STOCK_KEYS } from './match.js';
 
-const tap = matchMedia('(pointer: coarse)').matches;
-const T = (touch, mouse) => (tap ? touch : mouse);
+export const tap = matchMedia('(pointer: coarse)').matches;
+export const T = (touch, mouse) => (tap ? touch : mouse);
 
 export class Tutorial {
-  constructor({ match, ctrl, rig }) {
+  constructor({ match, ctrl, rig, drill = null, onGuide = null }) {
+    this.drill = drill;
+    this.onGuide = onGuide;
     this.m = match;
     this.ctrl = ctrl;
     this.rig = rig;
@@ -139,18 +141,30 @@ export class Tutorial {
     if (!s || !this.hud) return;
     if (s.start && !s.started) { s.started = true; s.start(); }
     const n = this.steps.length;
-    const buttons = s.final
-      ? `<button class="btn primary" data-act="coach" data-v="finish">Play on</button><button class="btn ghost" data-act="coach" data-v="menu">Main menu</button>`
-      : `${s.next ? '<button class="btn primary" data-act="coach" data-v="next">Next</button>' : '<span class="note">Do it to continue</span>'}<button class="btn ghost" data-act="coach" data-v="skip">Skip tutorial</button>`;
+    const buttons = s.final ? this.finalButtons()
+      : `${this.look ? `<button class="btn" data-act="coach" data-v="look">${icon('target')} Show me</button>` : ''}${s.next ? '<button class="btn primary" data-act="coach" data-v="next">Next</button>' : '<span class="note">Do it to continue</span>'}<button class="btn ghost" data-act="coach" data-v="skip">${this.drill ? 'Skip this step' : 'Skip tutorial'}</button>`;
     const fold = `<button class="fold" data-act="coach" data-v="fold" aria-label="${this.min ? 'Show tutorial' : 'Hide tutorial'}">${this.min ? '+' : '–'}</button>`;
-    this.hud.coach(`<div class="ct"><span>Tutorial ${this.i + 1} / ${n}</span>${this.ack ? '<span class="done">Done!</span>' : ''}${fold}</div>
+    this.hud.coach(`<div class="ct"><span>${this.drill ? 'Drill' : 'Tutorial'} ${this.i + 1} / ${n}</span>${this.ack ? '<span class="done">Done!</span>' : ''}${fold}</div>
       <h3>${s.title}</h3>${this.min ? '' : `<p>${s.text}</p><div class="row">${buttons}</div>`}
       <div class="prog"><i style="width:${Math.round(((this.i + (this.ack ? 1 : 0)) / n) * 100)}%"></i></div>`, this.min);
+  }
+
+  finalButtons() {
+    return `<button class="btn primary" data-act="coach" data-v="finish">Play on</button><button class="btn" data-act="coach" data-v="guide">More training</button><button class="btn ghost" data-act="coach" data-v="menu">Main menu</button>`;
+  }
+
+  // The button this step is about blinks.
+  _glow(sel) {
+    for (const el of document.querySelectorAll('.coachglow')) if (!sel || !el.matches(sel)) el.classList.remove('coachglow');
+    if (sel) for (const el of document.querySelectorAll(sel)) el.classList.add('coachglow');
   }
 
   act(v) {
     if (v === 'fold') { this.min = !this.min; this.show(); return; }
     if (v === 'next') this.advance();
+    else if (v === 'look') { if (this.look) this.rig.jumpTo(this.look.x, this.look.z, 95); }
+    else if (v === 'skip' && this.drill) this.advance();
+    else if (v === 'guide') { this.finish(); this.onGuide?.(); }
     else if (v === 'skip' || v === 'finish') this.finish();
     else if (v === 'menu') { this.finish(); this.hud?.onQuit?.(); }
   }
@@ -166,6 +180,7 @@ export class Tutorial {
   finish() {
     if (this.done) return;
     this.done = true;
+    this._glow(null);
     this.hud?.coach(null);
     try { localStorage.setItem('12n-tutorial', '1'); } catch { /* storage unavailable */ }
     this.m.tutorial = false;
@@ -178,6 +193,7 @@ export class Tutorial {
     const s = this.steps[this.i];
     if (!s) return;
     this.t += dt;
+    if ((this.g = (this.g || 0) + dt) > 0.3) { this.g = 0; this._glow(this.ack ? null : s.glow); }
     // the tutorial keeps the player stocked so mistakes don't stall it
     if (this.t > 2) {
       this.t = 0;
@@ -192,5 +208,5 @@ export class Tutorial {
     }
   }
 
-  dispose() { this.hud?.coach(null); }
+  dispose() { this._glow(null); this.hud?.coach(null); }
 }

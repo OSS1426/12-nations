@@ -328,7 +328,7 @@ export class Sound {
 
   _fxNow(name, x, y, z, size = 1, kind = '') {
     if (!this.ctx || this.ctx.state !== 'running' || !this.settings.sfx) return;
-    const big = name === 'nuke' || (name === 'explosion' && size > 10) || (name === 'launch' && size >= 3);
+    const big = name === 'nuke' || name === 'thunder' || name === 'surge' || ['zap', 'blade', 'hum', 'rod', 'burnray', 'shatter'].includes(name) || (name === 'explosion' && size > 10) || (name === 'launch' && size >= 3);
     const at = this._place(x, y, z, big ? 4000 : name === 'launch' ? 700 : 520);
     if (!at) return;
     this._fxAt(this.ctx.currentTime + 0.005, name, size, kind, at, true);
@@ -356,6 +356,15 @@ export class Sound {
       case 'splash': if (allow('splash', 150, 2)) this._splash(t, size, at); break;
       case 'bomb': if (allow('bomb', 120, 2)) this._whistle(t, at); break;
       case 'sink': this._sink(t, at); break;
+      case 'thunder': if (allow('thunder', 600, 1)) this._thunder(t + (limit ? 0.12 + (1 - at.vol) * 1.3 : 0), at); break;
+      case 'zap': if (allow('zap', 200, 1)) this._zap(t, at); break;
+      case 'blade': if (allow('blade', 300, 1)) this._blade(t, at); break;
+      case 'hum': if (allow('hum', 200, 2)) this._hum(t, at, size); break;
+      case 'rod': if (allow('rod', 120, 3)) { this._whistle(t, at); this._noiseHit(t, at, { type: 'bandpass', f0: 5200, f1: 900, q: 1.2, a: 0.02, dur: 0.5, vol: 0.4 }); } break;
+      case 'burnray': if (allow('burnray', 260, 1)) { this._noiseHit(t, at, { type: 'bandpass', f0: 1700, f1: 1500, q: 0.7, a: 0.05, dur: 0.42, vol: 0.3 }); this._thump(t, at, 70, 60, 0.4, 0.4); } break;
+      case 'shatter': if (allow('shatter', 400, 1)) for (let i = 0; i < 14; i++) this._noiseHit(t + Math.random() * 0.7, at, { type: 'bandpass', f0: 4200 + Math.random() * 4200, f1: 2600, q: 5, dur: 0.12 + Math.random() * 0.2, vol: 0.22 }); break;
+      case 'surge': if (allow('surge', 650, 1)) this._surge(t, at); break;
+      case 'landslide': if (allow('landslide', 700, 1)) this._landslide(t, size, at); break;
       default: break;
     }
   }
@@ -427,6 +436,63 @@ export class Sound {
     this._noiseHit(t, at, { type: 'bandpass', f0: 4000, f1: 2500, q: 2, dur: 1.2, vol: 0.06 });
   }
 
+  _thunder(t, at) {
+    const v = 0.35 + at.vol * 0.4, near = { vol: v, pan: at.pan };
+    this._noiseHit(t, near, { type: 'bandpass', f0: 3800, f1: 700, q: 0.7, dur: 0.35, vol: 0.5 * at.vol });
+    this._noiseHit(t + 0.05, near, { f0: 900, f1: 70, dur: 2.6, vol: 0.8, buf: this.brown, a: 0.03 });
+    for (let i = 0; i < 4; i++) this._noiseHit(t + 0.4 + i * (0.35 + Math.random() * 0.3), near, { f0: 300, f1: 50, dur: 1.4, vol: 0.5 - i * 0.1, buf: this.brown, a: 0.12 });
+  }
+  _zap(t, at) {
+    this._thump(t, at, 160, 24, 1.6, 0.9);
+    this._noiseHit(t, at, { f0: 7000, f1: 200, dur: 1.4, vol: 0.5 });
+    for (let i = 0; i < 9; i++) this._noiseHit(t + 0.2 + Math.random() * 1.6, at, { type: 'bandpass', f0: 3000 + Math.random() * 3000, f1: 1500, q: 6, dur: 0.07, vol: 0.2 });
+  }
+  _blade(t, at) {
+    const c = this.ctx, g = this._out(at.vol * 0.5, at.pan);
+    for (const [f, v] of [[523, 0.12], [786, 0.1], [1318, 0.07], [2093, 0.05]]) {
+      const o = c.createOscillator(), a = c.createGain();
+      o.type = 'sine'; o.frequency.setValueAtTime(f, t); o.frequency.linearRampToValueAtTime(f * 1.02, t + 2);
+      a.gain.setValueAtTime(0.0001, t); a.gain.linearRampToValueAtTime(v * 2, t + 0.02); a.gain.exponentialRampToValueAtTime(0.0005, t + 2.4);
+      o.connect(a).connect(g);
+      this._track(o, t + 2.5, t);
+    }
+    this._noiseHit(t, at, { type: 'bandpass', f0: 6000, f1: 700, q: 0.8, a: 0.05, dur: 1.4, vol: 0.4 });
+    this._thump(t, at, 90, 30, 1.2, 0.7);
+  }
+  _hum(t, at, n) {
+    this._thump(t, at, 58 + n * 4, 52, 1.1, 0.9);
+    this._thump(t, at, 116 + n * 8, 108, 0.9, 0.35);
+    this._noiseHit(t, at, { f0: 700, f1: 120, dur: 0.9, vol: 0.3, buf: this.brown, a: 0.08 });
+  }
+  _surge(t, at) {
+    this._noiseHit(t, at, { f0: 420, f1: 110, dur: 2.2, vol: 0.6, buf: this.brown, a: 0.35 });
+    this._noiseHit(t, at, { type: 'bandpass', f0: 1500, f1: 600, q: 0.5, dur: 1.6, vol: 0.16, a: 0.3 });
+  }
+  _landslide(t, size, at) {
+    this._noiseHit(t, at, { f0: 260, f1: 60, dur: 2.4, vol: 0.6, buf: this.brown, a: 0.25 });
+    for (let i = 0; i < 7; i++) this._noiseHit(t + 0.15 + Math.random() * 1.6, at, { type: 'bandpass', f0: 500 + Math.random() * 900, f1: 200, q: 1.4, dur: 0.18, vol: 0.12 });
+  }
+
+  // Rain and wind that go on as long as the weather does (0 to 1 each).
+  weather(rain, wind) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    if (!this.settings.sfx) { rain = 0; wind = 0; }
+    if (!this.air) {
+      if (rain < 0.02 && wind < 0.02) return;
+      const loop = (buf, type, freq, q) => {
+        const s = this.ctx.createBufferSource(), f = this.ctx.createBiquadFilter(), g = this.ctx.createGain();
+        s.buffer = buf; s.loop = true; f.type = type; f.frequency.value = freq; f.Q.value = q; g.gain.value = 0;
+        s.connect(f).connect(g).connect(this.sfxBus); s.start();
+        return { f, g };
+      };
+      this.air = { rain: loop(this.noise, 'bandpass', 2600, 0.35), wind: loop(this.brown, 'bandpass', 380, 1.1) };
+    }
+    const t = this.ctx.currentTime;
+    this.air.rain.g.gain.setTargetAtTime(rain * 0.055, t, 0.8);
+    this.air.wind.g.gain.setTargetAtTime(wind * 0.3, t, 0.8);
+    this.air.wind.f.frequency.setTargetAtTime(320 + 160 * Math.sin(t * 0.37) + 90 * Math.sin(t * 1.13), t, 0.5);
+  }
+
   _splash(t, size, at) {
     this._noiseHit(t, at, { type: 'bandpass', f0: 900, f1: 300, q: 0.6, a: 0.01, dur: 0.6 + size * 0.05, vol: 0.3 });
   }
@@ -488,6 +554,7 @@ export class Sound {
     const T = (dt, f, dur, vol, type, f1) => this._tone(t + dt, f, dur, vol, type, this.uiBus, f1);
     switch (kind) {
       case 'click': T(0, 1800, 0.03, 0.05, 'triangle'); break;
+      case 'chat': T(0.0, 1046, 0.07, 0.07, 'sine'); T(0.08, 1568, 0.12, 0.06, 'sine'); break;
       case 'select': this._radio(t, 0.04); T(0.02, 1320, 0.06, 0.06, 'square'); T(0.09, 1760, 0.07, 0.05, 'square'); break;
       case 'move': this._radio(t, 0.05); T(0.03, 990, 0.08, 0.06, 'square'); T(0.12, 1320, 0.1, 0.05, 'square'); break;
       case 'attack': this._radio(t, 0.06); T(0.03, 660, 0.07, 0.07, 'sawtooth'); T(0.1, 660, 0.07, 0.07, 'sawtooth'); T(0.17, 990, 0.12, 0.06, 'sawtooth'); break;
@@ -501,6 +568,8 @@ export class Sound {
       case 'research': T(0, 880, 0.12, 0.05, 'sine'); T(0.1, 1320, 0.12, 0.05, 'sine'); T(0.2, 1760, 0.3, 0.05, 'sine'); break;
       case 'good': T(0, 1046, 0.12, 0.05, 'sine'); T(0.09, 1568, 0.25, 0.05, 'sine'); break;
       case 'warn': T(0, 880, 0.1, 0.07, 'square'); T(0.16, 880, 0.1, 0.07, 'square'); break;
+      case 'super': [392, 523, 659, 1046].forEach((f, i) => T(i * 0.09, f, i === 3 ? 0.9 : 0.16, 0.08, 'sawtooth')); T(0.27, 130, 1.1, 0.14, 'sine', 65); break;
+      case 'siren': this._siren(t, null, 5, 0.1, this.uiBus); break;
       case 'alert': this._siren(t, null, 2, 0.06, this.uiBus); break;
       case 'incoming': for (let i = 0; i < 4; i++) T(i * 0.22, 1250, 0.14, 0.08, 'square', 1150); break;
       case 'launch': T(0, 300, 0.4, 0.08, 'sawtooth', 900); break;

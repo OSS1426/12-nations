@@ -118,7 +118,7 @@ export function nationProfile(nation, mode) {
     biome: equal ? 'temperate' : nation.biome,
     nuclear: equal ? true : nation.nuclear,
     startUnits: ['builder', ...startUnits],
-    population: 40 + s.population * 1.1,
+    population: Math.round(16 + s.population * 0.44),
     taxRate: 0.55 + pct(s.economy) * 0.8,
     output: {
       oil: 0.3 + pct(s.oil) * 1.4,

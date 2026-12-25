@@ -5,9 +5,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
-import { WORLD_SIZE } from './world.js';
-
-const HALF = WORLD_SIZE / 2;
+import { HALF } from './grid.js';
 
 export class CameraRig {
   constructor(camera, dom) {
@@ -34,7 +32,7 @@ export class CameraRig {
     c.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
     c.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
     c.minDistance = 30;
-    c.maxDistance = 460;
+    c.maxDistance = Math.max(460, Math.min(620, HALF * 1.05));
     c.minPolarAngle = 0.2;
     c.maxPolarAngle = 1.32;
   }

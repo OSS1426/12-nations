@@ -4,28 +4,31 @@
 // guest with Solo only. The start menu: CONTINUE, PLAY, LOAD GAME, TUTORIAL,
 // PROFILE (or SIGN IN), WATCH INTRO and EXIT.
 
-import { NATIONS, NATION_BY_ID, EQUAL_STATS } from '../data/nations.js';
+import { NATIONS, NATION_BY_ID, EQUAL_STATS, nationProfile } from '../data/nations.js';
 import { UNITS } from '../data/units.js';
 import { drawFlag } from '../flags.js';
 import { icon, esc } from './icons.js';
 import { api, canStartLobby, isInviteCode } from '../net/api.js';
-import { listSlots, loadSlot, deleteSlot, savedAgo } from '../game/slots.js';
+import { rivalKey, readSave } from '../game/save.js';
+import { listSlots, loadSlot, deleteSlot, savedAgo, listMatches, loadMatch, endMatch } from '../game/slots.js';
 import { LANGS, currentLang, setLang } from '../i18n.js';
 import { fetchBoard, BOARD_SIZE } from '../game/scores.js';
 import { gfxPicker } from './graphics.js';
+import { GuideView } from './guide.js';
 
 const STEPS = ['power', 'game', 'nation'];
 const STEP_NAMES = { power: 'Power mode', game: 'Game mode', nation: 'Nation' };
 const BACK = {
   signin: 'title', register: 'title', forgot: 'signin', code: 'signin', newpass: 'signin', profile: 'title',
-  power: 'title', game: 'power', nation: 'game', rivals: 'game', load: 'title', closed: 'title', graphics: 'title',
+  power: 'title', game: 'power', nation: 'game', rivals: 'game', load: 'title', closed: 'title', graphics: 'title', guide: 'title',
 };
 const POLL_MS = 4000;
 
 export class Menus {
-  constructor(root, { onStart, onIntro = null, onResume = null, onExit = null, sound = null, picture = null, state = {}, saved = null }) {
+  constructor(root, { stage = null, onStart, onIntro = null, onResume = null, onExit = null, sound = null, picture = null, state = {}, saved = null }) {
     this.root = root;
     this.picture = picture;
+    this.stage = stage;
     this.onStart = onStart;
     this.onIntro = onIntro;
     this.onResume = onResume;
@@ -36,8 +39,11 @@ export class Menus {
     try { level = localStorage.getItem('12n-level') || 'normal'; } catch { /* storage unavailable */ }
     this.state = { screen: 'title', power: null, game: null, nationId: null, players: 4, level, board: { sort: 'time', view: 'players' }, ...state };
     this.boards = new Map(); // leaderboards fetched in this visit: key -> { data, err, busy, at }
-    this.notice = state.notice ? { text: state.notice } : null; // one-time message shown on the next screen
+    this.notice = state.notice ? { text: state.notice, kind: state.kind } : null; // one-time message shown on the next screen
     delete this.state.notice;
+    delete this.state.kind;
+    const rejoin = state.rejoin; // a Rivals match to go straight back into
+    delete this.state.rejoin;
     this.resetToken = null; // kept out of state so it is never saved
     this.poll = null;
     const s = this.state;
@@ -46,6 +52,7 @@ export class Menus {
     delete s.rivalsPlayers;
     delete s.tutorial;
     delete s.slots;
+    delete s.matches;
     delete s.exitAsk;
     if (!api.online() && ['signin', 'register', 'forgot', 'profile', 'lobby'].includes(s.screen)) s.screen = 'title';
     // with the game server, battles need an account
@@ -67,6 +74,7 @@ export class Menus {
     root.addEventListener('click', this._click);
     root.addEventListener('submit', this._submit);
     this.render();
+    if (rejoin && api.signedIn()) this.go('rejoin', { v: rejoin });
 
     if (api.signedIn()) {
       api.refresh().then(() => { this.followLang(); if (this.state.screen === 'title') this.render(); }).catch((err) => {
@@ -76,6 +84,7 @@ export class Menus {
   }
 
   dispose() {
+    this.guide?.dispose();
     this.stopPolling();
     this.root.removeEventListener('click', this._click);
     this.root.removeEventListener('submit', this._submit);
@@ -83,9 +92,20 @@ export class Menus {
     this.disposed = true;
   }
 
+  // A lesson or a drill from the training screen.
+  practise(drill) {
+    const s = this.state, nuclear = NATIONS.filter((n) => nationProfile(n, 'equal').nuclear);
+    const pool = drill === 'basics' ? NATIONS : nuclear; // drills show every ability, the nuclear ones too
+    const a = pool[Math.floor(Math.random() * pool.length)], others = NATIONS.filter((n) => n !== a), b = others[Math.floor(Math.random() * others.length)];
+    Object.assign(s, { screen: 'loading', nationId: a.id, opponentId: b.id, tutorial: true });
+    this.render();
+    setTimeout(() => this.onStart({ kind: 'tutorial', drill: drill === 'basics' ? null : drill, power: 'equal', nationId: a.id, opponentId: b.id, seed: Math.floor(Math.random() * 1e9) }), 60);
+  }
+
   // The account's language follows the player to every device.
   followLang() {
     const want = api.player()?.lang;
+    if (want === '' && currentLang() !== 'en') api.updateProfile({ lang: currentLang() }).catch(() => { /* next time */ }); // no choice saved yet: this one
     if (want && want !== currentLang()) setLang(want).then(() => { if (!this.disposed) this.render(); }).catch(() => {});
   }
 
@@ -143,7 +163,7 @@ export class Menus {
         s.screen = s.screen === 'language' ? s.langFrom || 'title' : BACK[s.screen] || 'title';
         break;
       case 'power': s.power = d.v; s.screen = 'game'; break;
-      case 'game': s.game = d.v; s.screen = d.v === 'rivals' ? 'rivals' : 'nation'; break;
+      case 'game': s.game = d.v; s.screen = d.v === 'rivals' ? 'rivals' : 'nation'; s.matches = null; break;
       case 'nation': s.nationId = d.v; break;
       case 'level': s.level = d.v; try { localStorage.setItem('12n-level', d.v); } catch { /* storage unavailable */ } break;
       case 'board-sort': s.board = { ...s.board, sort: d.v }; this.renderBoards(); return;
@@ -164,24 +184,20 @@ export class Menus {
         setTimeout(() => this.onStart({ kind: 'solo', power: s.power, nationId: s.nationId, opponentId, level: s.level || 'normal', seed: Math.floor(Math.random() * 1e9) }), 60);
         return;
       }
-      case 'tutorial': {
-        const [a, b] = [...NATIONS].sort(() => Math.random() - 0.5);
-        s.screen = 'loading';
-        s.nationId = a.id;
-        s.opponentId = b.id;
-        s.tutorial = true;
-        this.render();
-        setTimeout(() => this.onStart({ kind: 'tutorial', power: 'equal', nationId: a.id, opponentId: b.id, seed: Math.floor(Math.random() * 1e9) }), 60);
-        return;
-      }
+      case 'tutorial': s.screen = 'guide'; s.guide = { tab: 'train' }; break;
       case 'intro': this.onIntro?.({ screen: 'title' }); return;
       case 'sound': this.sound?.unlock(); this.sound?.toggle(); break;
       case 'music': this.sound?.unlock(); this.sound?.toggleMusic(); break;
       case 'enter-battle': if (s.lobby) this.enterBattle(s.lobby, true); return;
       case 'rejoin': {
-        const saved = this.savedBattle();
-        if (!saved) return;
-        this.task(el, () => api.lobbyState(saved.code), (lobby) => this.openLobby(lobby));
+        const code = d.v || this.savedBattle()?.code;
+        if (code) this.task(el, () => api.lobbyState(code), (lobby) => this.openLobby(lobby));
+        return;
+      }
+      case 'del-match': {
+        if (s.confirmDel !== d.v) { s.confirmDel = d.v; break; }
+        s.confirmDel = null;
+        this.task(el, () => endMatch(d.v), () => { try { localStorage.removeItem(rivalKey(d.v)); } catch { /* storage unavailable */ } s.matches = null; this.render(); });
         return;
       }
       // Server actions
@@ -239,7 +255,7 @@ export class Menus {
           this.followLang();
           break;
         case 'register':
-          await api.register({ firstName: f.firstName, lastName: f.lastName, dob: f.dob, email: f.email, nickname: f.nickname, password: f.password });
+          await api.register({ firstName: f.firstName, lastName: f.lastName, dob: f.dob, email: f.email, nickname: f.nickname, password: f.password, lang: currentLang() });
           s.guest = false;
           s.screen = s.after || 'title';
           s.after = null;
@@ -356,9 +372,13 @@ export class Menus {
       rivals: () => this.rivals(),
       lobby: () => this.lobby(),
       loading: () => this.loading(),
+      guide: () => `${this.backBar('Training and field guide')}<div id="guideBox"></div>`,
     }[s.screen]?.() ?? this.title();
     this.root.innerHTML = `<div class="menu screen-${s.screen}">${html}</div>${s.exitAsk ? this.exitAsk() : ''}`;
     this.notice = null;
+    this.guide?.dispose();
+    this.guide = null;
+    if (s.screen === 'guide') this.guide = new GuideView({ el: this.root.querySelector('#guideBox'), at: s.guide, stage: this.stage, onPractice: (d) => this.practise(d), onMove: (at) => { s.guide = at; }, sound: this.sound });
     if (s.screen === 'load' && !s.slots) this.fetchSlots();
     if (s.screen === 'lobby' && s.lobby?.status === 'open') this.startPolling(); else this.stopPolling();
     const first = this.root.querySelector('form [autofocus]');
@@ -421,6 +441,7 @@ export class Menus {
         </div>
         ${iphoneBrowser() ? '<p class="ioshint">On iPhone, tap Share, then Add to Home Screen, to play full screen.</p>' : ''}
       </div>
+      <p class="credit corner">Developer: <b>Omar Sharkia</b></p>
     </div>`;
   }
 
@@ -455,6 +476,11 @@ export class Menus {
     if (!s.slots) list = '<p class="empty">Loading your saved battles…</p>';
     else {
       list = s.slots.map((o) => {
+        if (o.auto) {
+          const m = o.summary || {};
+          return `<li class="slot auto"><span class="num">${icon('save')}</span><div><b>AUTO SAVE (ONLINE): ${esc(m.you || '')} vs ${esc(m.foe || '')}</b><small>${m.minutes ?? 0} min in · saved ${savedAgo(o.savedAt)}</small></div>
+            <button class="btn primary" data-go="load-slot" data-v="0">${icon('play')} LOAD</button></li>`;
+        }
         if (o.empty) return `<li class="slot empty"><span class="num">${o.slot}</span><div><b>SLOT ${o.slot}</b><small>Empty. Save a Solo battle here from the battle menu.</small></div></li>`;
         const m = o.summary || {};
         const flags = [m.nationId, m.opponentId].map((id) => NATION_BY_ID[id]).filter(Boolean).map((n) => `<img class="flag sm" alt="" src="${drawFlag(n, 72).url}">`).join('');
@@ -475,7 +501,7 @@ export class Menus {
       ${auto ? `<ul class="slots">${auto}</ul>` : ''}
       ${list}
       ${s.slotsErr ? `<p class="msg">${esc(s.slotsErr)}</p>` : ''}
-      <p class="note">${where} Save from the battle menu (☰ > Save game). Up to 3 saved battles.</p>
+      <p class="note">${where} Save from the battle menu (☰ > Save game). Up to 3 saved battles, plus an auto save every 5 minutes.</p>
       <p class="screen-msg msg" role="status"></p>
     </div>`;
   }
@@ -513,7 +539,7 @@ export class Menus {
   }
 
   // A started lobby: everyone goes into the battle. Seat 0 (the host) runs it.
-  enterBattle(L, manual = false) {
+  async enterBattle(L, manual = false) {
     if (L.players?.length && L.players[0].seat === undefined) { this.say('Live battles need the latest server: paste the new server/Code.gs into Apps Script and publish a new version (see README).'); return; }
     if (!L.matchToken || L.seat == null) { this.say('This browser has no seat in the match.'); return; }
     if (this.entered === L.code && !manual) return;
@@ -523,11 +549,55 @@ export class Menus {
     s.screen = 'loading';
     s.rivalsPlayers = L.players.map((p) => ({ nationId: p.nationId, nickname: p.nickname, you: p.you }));
     this.render();
+    // the host's browser runs the battle: pick up the newest save of this match
+    let restore = null;
+    if (L.seat === 0) {
+      restore = readSave(rivalKey(L.code));
+      if (!(L.age < 60000)) {
+        try {
+          const online = await loadMatch(L.code);
+          if (online && (!restore || online.at > restore.at)) restore = online;
+        } catch (err) {
+          if (!restore) {
+            // never start over just because the saved match could not be fetched
+            this.entered = null;
+            delete s.rivalsPlayers;
+            s.screen = 'rivals';
+            this.notice = { text: `${err.message} Your match is safe: try again in a moment.` };
+            this.render();
+            return;
+          }
+        }
+      }
+      if (this.disposed) return;
+    }
     setTimeout(() => this.onStart({
-      kind: 'rivals', power: L.powerMode, seed: L.seed,
+      kind: 'rivals', power: L.powerMode, seed: L.seed, restore,
       rivals: { code: L.code, seat: L.seat, token: L.matchToken, players: L.players.map((p) => ({ nickname: p.nickname, nationId: p.nationId, seat: p.seat })) },
     }), 80);
   }
+
+  // The matches this player can carry on with the same group (kept by the game server).
+  savedMatches() {
+    const s = this.state;
+    if (!s.matches) {
+      if (!this.fetching) {
+        this.fetching = true;
+        listMatches().then((list) => { s.matches = list; }, () => { s.matches = []; }).finally(() => {
+          this.fetching = false;
+          if (!this.disposed && s.screen === 'rivals') this.renderMatches();
+        });
+      }
+      return '<p class="empty">Loading your saved matches…</p>';
+    }
+    if (!s.matches.length) return '<p class="empty">None yet. A match is saved by itself every 5 minutes, and when the host picks Save and finish later.</p>';
+    return `<ul class="slots">${s.matches.map((m) => `<li class="slot">
+      <span class="flags2">${m.players.slice(0, 4).map((p) => NATION_BY_ID[p.nationId]).filter(Boolean).map((n) => `<img class="flag sm" alt="" src="${drawFlag(n, 72).url}">`).join('')}</span>
+      <div><b>${m.players.map((p) => esc(p.nickname)).join(' vs ')}</b><small>${esc(m.code)} · ${m.minutes} min in · saved ${savedAgo(m.savedAt)} · ${m.isHost ? 'You are the host' : `Host: ${esc(m.players.find((p) => p.host)?.nickname || '')}`}</small></div>
+      <button class="btn primary" data-go="rejoin" data-v="${esc(m.code)}">${icon('play')} RESUME</button>
+      ${m.isHost ? `<button class="btn ${s.confirmDel === m.code ? 'danger' : 'ghost'}" data-go="del-match" data-v="${esc(m.code)}" aria-label="End this match for everyone">${s.confirmDel === m.code ? 'End it?' : icon('close')}</button>` : ''}</li>`).join('')}</ul>`;
+  }
+  renderMatches() { const el = this.root.querySelector('#matches'); if (el) el.innerHTML = this.savedMatches(); }
 
   signin() {
     const s = this.state;
@@ -751,6 +821,7 @@ export class Menus {
     return `${this.backBar('Rivals')}
     <h2>Rivals: private match <small>${s.power === 'real' ? 'Real Mode' : 'Equal Mode'}</small></h2>
     ${alert}
+    ${this.noticeHtml()}
     ${saved ? `<div class="row"><button class="btn primary" data-go="rejoin">${icon('play')} Return to battle ${esc(saved.code)}</button></div>` : ''}
     <div class="cards two">
       <div class="mode-card static">
@@ -772,6 +843,9 @@ export class Menus {
       </form>
     </div>
     <p class="screen-msg msg" role="status"></p>
+    ${ready ? `<section class="saved-matches"><h3>${icon('save')} Saved matches</h3>
+      <p class="note">Carry on with the same group: the host presses Resume, then everyone else does.</p>
+      <div id="matches">${this.savedMatches()}</div></section>` : ''}
     <ul class="rules">
       <li>2 to 12 players. Last nation standing wins.</li>
       <li>The host may start before everyone has joined only if every player who has joined approves. Never with fewer than 2.</li>
@@ -936,6 +1010,8 @@ export class Menus {
     if (L.status === 'started') {
       actions = `<p class="msg ok">The battle has started: ${joined} nations, ${L.powerMode === 'real' ? 'Real' : 'Equal'} Mode. ${L.isHost ? 'You are the host: the battle runs in your browser, so keep the tab open.' : 'The host runs the battle; you join it live.'}</p>
         <div class="row"><button class="btn primary big" data-go="enter-battle">Enter battle ${icon('play')}</button><button class="btn" data-go="back">Back to Rivals</button></div>`;
+    } else if (L.status === 'finished') {
+      actions = `<p class="msg">This match is over.</p><div class="row"><button class="btn" data-go="back">Back to Rivals</button></div>`;
     } else if (L.status === 'closed') {
       actions = `<p class="msg">The host closed this lobby.</p><div class="row"><button class="btn" data-go="back">Back to Rivals</button></div>`;
     } else if (L.isHost) {

@@ -83,6 +83,7 @@ export class Controller extends EventTarget {
   }
 
   _down(e) {
+    if (this.steering) this.steerAt = this.ndc(e);
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now(), button: e.button, moved: false });
     if (this.pointers.size > 1) for (const p of this.pointers.values()) p.moved = true;
   }
@@ -90,6 +91,7 @@ export class Controller extends EventTarget {
   _move(e) {
     const p = this.pointers.get(e.pointerId);
     if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 9) p.moved = true;
+    if (this.steering) { this.steerAt = this.ndc(e); return; }
     if (this.mode && e.pointerType === 'mouse') {
       const g = this.pickGround(this.ndc(e));
       if (g) this._hover(g);
@@ -143,7 +145,7 @@ export class Controller extends EventTarget {
 
   pickGround(ndc) {
     this.ray.setFromCamera(ndc, this.camera);
-    const hits = this.ray.intersectObjects([this.m.world.terrainMesh, this.m.world.waterMesh], false);
+    const hits = this.ray.intersectObjects([this.m.world.terrainMesh, this.m.world.waterMesh], true);
     if (!hits.length) return null;
     const p = hits[0].point;
     return { x: p.x, z: p.z };
@@ -151,6 +153,7 @@ export class Controller extends EventTarget {
 
   // ------------------------------------------------------------ taps
   tap(ndc, { right = false, shift = false } = {}) {
+    if (this.steering) return;
     if (this.pendingAttack) { this.pendingAttack = null; this.emit('pick-weapon', null); }
     if (this.mode) {
       const ent = this.mode.type !== 'place' && this.mode.type !== 'course' ? this.pickEntity(ndc) : null;
@@ -202,6 +205,8 @@ export class Controller extends EventTarget {
         this.lastTap = { t: now, id: ent.id };
         return;
       }
+      // an ally is not a target: our units join them (double-tapping still looks at them)
+      if (this.m.allied(ent.owner, L)) { if (right || own.some((u) => u.kind === 'unit')) this.command({ x: ent.x, z: ent.z }); else this.select([ent.id]); return; }
       if (own.some((u) => u.kind === 'unit')) { this.command({ x: ent.x, z: ent.z }, ent); return; }
       this.select([ent.id]);
       return;
@@ -390,6 +395,49 @@ export class Controller extends EventTarget {
     this.emit('mode');
   }
 
+  // The super weapon: tap to set the aim (tap again to move it), then Fire.
+  beginSuper(def) {
+    this.cancelMode();
+    const L = this.m.local.index;
+    const mat = (o) => new THREE.MeshBasicMaterial({ color: def.color, transparent: true, opacity: o, depthWrite: false, depthTest: false, side: THREE.DoubleSide });
+    const ring = new THREE.Group(), cross = new THREE.Group();
+    const R = def.aim === 'steer' ? 14 : def.r;
+    if (def.aim === 'line') {
+      const bar = new THREE.Mesh(new THREE.PlaneGeometry(def.r * 2, 9).rotateX(-Math.PI / 2), mat(0.45)), tip = new THREE.Mesh(ringGeo(5, 1.4), mat(0.95));
+      cross.add(bar, tip);
+    } else cross.add(new THREE.Mesh(ringGeo(R, Math.max(1.6, R * 0.05)), mat(0.95)), new THREE.Mesh(ringGeo(R * 0.55, 0.9), mat(0.6)), new THREE.Mesh(ringGeo(3.4, 1.3), mat(0.95)), new THREE.Mesh(new THREE.CircleGeometry(R, 48).rotateX(-Math.PI / 2), mat(0.12)));
+    cross.traverse((o) => { o.renderOrder = 28; });
+    cross.visible = false;
+    this.m.root.add(ring, cross);
+    this.mode = { type: 'super', def, ring, cross, at: null, a: null, owner: L };
+    this.emit('mode');
+  }
+  _superAim(md, g) {
+    md.cross.visible = true;
+    md.cross.position.set(g.x, Math.max(0, this.m.world.height(g.x, g.z)) + 1.5, g.z);
+    if (md.def.aim === 'line') { md.a = this.m.supers.bestCut(this.m.local.index, g.x, g.z); md.cross.rotation.y = -md.a; }
+  }
+  fireSuper() {
+    const md = this.mode;
+    if (md?.type !== 'super' || !md.at) return;
+    const r = this.m.superWeapon(this.m.local.index, md.at.x, md.at.z, md.a);
+    if (r && r.ok === false) { this.emit('toast', { text: r.reason || 'Not available', kind: 'warn' }); return; }
+    this.cancelMode();
+  }
+
+  // Steering the ray: the pointer leads, the ray follows.
+  _steer(dt) {
+    const s = this.m.supers.live.find((q) => q.by === this.m.local.index && q.def.aim === 'steer');
+    const age = s ? this.m.time - s.t0 - s.def.lead : -1, on = !!s && age > -0.8 && age < s.def.steer;
+    if (on !== !!this.steering) { this.steering = on; this.rig.controls.enabled = !on; this.emit('steer', { on }); }
+    if (!on || !this.steerAt) return;
+    this.steerT = (this.steerT || 0) - dt;
+    if (this.steerT > 0) return;
+    this.steerT = this.m.role === 'client' ? 0.15 : 0.05;
+    const g = this.pickGround(this.steerAt);
+    if (g) this.m.superSteer(this.m.local.index, g.x, g.z);
+  }
+
   // Salvo targeting: each tap adds a target; Fire launches the chosen number
   // of missiles, shared out over the targets (all at one target if only one).
   _addSalvoPoint(md, g) {
@@ -576,6 +624,8 @@ export class Controller extends EventTarget {
       md.ghost.position.set(at.x, BUILDINGS[md.defId].sea ? 0 : this.m.world.height(at.x, at.z), at.z);
       md.ghost.rotation.y = Math.atan2(at.z, at.x) + Math.PI; // faces the middle of the map, as it will be built
       md.ghost.traverse((o) => { if (o.isMesh && o.parent !== md.ghost.children[md.ghost.children.length - 1]) o.material = ok ? ghostOk : ghostBad; });
+    } else if (md.type === 'super') {
+      if (!md.at) this._superAim(md, g);
     } else if (md.type === 'ability') {
       md.cross.visible = true;
       md.cross.position.set(g.x, Math.max(0, this.m.world.height(g.x, g.z)) + 1, g.z);
@@ -586,6 +636,8 @@ export class Controller extends EventTarget {
   confirmMode(g, ent = null) {
     const md = this.mode;
     if (!md) return;
+    const spared = ent && (md.type === 'full' || (md.type === 'order' && md.order === 'attack')) ? this.m.spared(this.m.local.index, ent.owner) : null;
+    if (spared) { this.emit('toast', { text: spared, kind: 'warn' }); return; }
     if (md.type === 'full') {
       const target = ent && ent.owner !== this.m.local.index ? ent : null;
       this.cancelMode();
@@ -598,6 +650,14 @@ export class Controller extends EventTarget {
       if (r && r.ok === false && r.reason) this.emit('toast', { text: r.reason, kind: 'warn' });
       this.ping(g.x, g.z, 'full');
       this.emit('order', { type: 'full', point: g });
+      return;
+    }
+    if (md.type === 'super') {
+      const c = this.m.supers.check(this.m.local.index, g.x, g.z);
+      if (!c.ok) { this.emit('toast', { text: c.reason || 'Not available', kind: 'warn' }); return; }
+      md.at = { x: g.x, z: g.z };
+      this._superAim(md, g);
+      this.emit('mode');
       return;
     }
     if (md.type === 'course') { this._coursePoint(md, g); return; }
@@ -756,6 +816,7 @@ export class Controller extends EventTarget {
 
   update(dt = 0.016) {
     let changed = false;
+    this._steer(dt);
     for (const id of this.selection) { const e = this.m.get(id); if (!e || e.carrier) { this.selection.delete(id); changed = true; } }
     for (const e of this.m.entities.values()) e.ring.visible = this.selection.has(e.id) && e.obj.visible;
     if (this.mode?.type === 'ability') {

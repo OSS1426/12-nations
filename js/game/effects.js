@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import { Particles, Chunks, LIGHTS } from './particles.js';
+import { ATMOS } from './scene.js';
 import { makeRubble } from './models.js';
 
 const domeGeo = new THREE.SphereGeometry(1, 36, 14, 0, Math.PI * 2, 0, Math.PI / 2);
@@ -78,7 +79,29 @@ const shell = (color, rim) => new THREE.ShaderMaterial({
     }`,
 });
 
+// A ribbon that always faces the camera and never gets thinner than a pixel or two.
+const boltMaterial = () => new THREE.ShaderMaterial({
+  uniforms: { k: { value: 1 } }, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  vertexShader: `attribute vec3 along; attribute float side; varying float vS;
+    void main() {
+      vec4 mv = viewMatrix * vec4(position, 1.0);
+      vec3 d = (viewMatrix * vec4(along, 0.0)).xyz;
+      vec2 n = normalize(vec2(-d.y, d.x) + 1e-5);
+      vS = sign(side);
+      mv.xy += n * side * max(0.9, -mv.z * 0.0045);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `uniform float k; varying float vS;
+    void main() { float a = 1.0 - abs(vS); gl_FragColor = vec4((vec3(0.45, 0.6, 1.0) * a + vec3(1.6) * smoothstep(0.55, 0.9, a)) * k * 1.15, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+});
+
 let SCORCH = null, RADGLOW = null, RING = null, FOAM = null;
+// Effects defined in other files (superfx.js): name => (effects, ...args).
+export const ACTS = {};
+
 const rnd = (a, b) => a + Math.random() * (b - a);
 const FLAME = [[1, 0.72, 0.28], [0.95, 0.24, 0.04]];
 const SPARK = [[1, 0.86, 0.5], [1, 0.36, 0.08]];
@@ -90,6 +113,7 @@ export class Effects {
   constructor(scene) {
     this.scene = scene;
     this.items = [];
+    this.extra = []; // { t, life, update(t), dispose() }
     this.trails = [];
     this.smoke = new Particles(scene, 5600, false);
     this.fire = new Particles(scene, 3400, true);
@@ -306,6 +330,85 @@ export class Effects {
     this.fire.add({ x, y, z, life: 1.3, s0: r * 3.4, s1: r * 5, c0: [1, 0.97, 0.88], c1: [1, 0.75, 0.42], soft: true, a: 1, fin: 0 });
     this.fire.add({ x, y, z, life: 0.7, s0: r * 2, s1: r * 3.4, c0: [1, 1, 0.96], soft: true, a: 1, fin: 0 });
     this.fire.add({ x, y, z, life: 2.8, s0: r * 6, s1: r * 3, c0: [1, 0.7, 0.4], c1: [0.6, 0.16, 0.03], soft: true, a: 0.7, fin: 0 });
+  }
+
+  // Part of a mountain comes down: rock tumbling and rolling dust.
+  // One of the effects in ACTS.
+  act(name, ...a) {
+    this.record?.(name, a);
+    ACTS[name](this, ...a);
+  }
+  // A super weapon was launched (supers.js).
+  super(...a) {
+    this.record?.('super', a);
+    this.onSuper?.(...a);
+  }
+
+  // A tsunami starts (tsunami.js draws the wave).
+  tsunami(x, z, E, t0, by) {
+    this.record?.('tsunami', [x, z, E, t0, by]);
+    for (let i = 0; i < 5; i++) this.later.push({ t: i * 0.12, fn: () => { this._column(x + rnd(-14, 14), z + rnd(-14, 14), 6 + E * 0.35); } });
+    this.onShake?.(x, z, 0.6, 1.2);
+    this.onTsunami?.(x, z, E, t0, by);
+  }
+  // Spray thrown up where a wave breaks.
+  surf(x, y, z, size) {
+    for (let i = 0; i < 3; i++) {
+      const k = rnd(0.9, 1.1);
+      this.smoke.add({ x: x + rnd(-3, 3), y: y + rnd(0, 0.8), z: z + rnd(-3, 3), vx: rnd(-3, 3), vy: rnd(3, 5 + size), vz: rnd(-3, 3), life: rnd(0.9, 1.9), s0: rnd(1.2, 2.2), s1: rnd(4, 6.5), c0: [0.86 * k, 0.92 * k, 0.95 * k], c1: FOAMC, a: 0.55, grav: 9, drag: 0.5, fin: 0.05, wind: 0.5 });
+    }
+  }
+
+  // Lightning from the clouds to (x, y, z), with side branches.
+  bolt(x, y, z, top = 200) {
+    this.record?.('bolt', [x, y, z]);
+    this._fx('thunder', x, y, z, 1);
+    const pos = [], along = [], side = [], idx = [];
+    const branch = (ax, ay, az, bx, by, bz, w, depth) => {
+      const n = Math.max(4, Math.round(Math.hypot(bx - ax, by - ay, bz - az) / 9));
+      let px = ax, py = ay, pz = az;
+      for (let i = 1; i <= n; i++) {
+        const k = i / n, j = i === n ? 0 : 7 * (1 - depth * 0.3);
+        const qx = ax + (bx - ax) * k + rnd(-j, j), qy = ay + (by - ay) * k + rnd(-2, 2) * (i < n), qz = az + (bz - az) * k + rnd(-j, j), o = pos.length / 3;
+        for (const [vx, vy, vz] of [[px, py, pz], [qx, qy, qz]]) for (const sd of [-1, 1]) { pos.push(vx, vy, vz); along.push(qx - px, qy - py, qz - pz); side.push(sd * w); }
+        idx.push(o, o + 1, o + 2, o + 2, o + 1, o + 3);
+        if (depth < 2 && i > 1 && i < n - 1 && Math.random() < 0.2) branch(qx, qy, qz, qx + rnd(-45, 45), qy - rnd(20, 60), qz + rnd(-45, 45), w * 0.5, depth + 1);
+        px = qx; py = qy; pz = qz;
+      }
+    };
+    branch(x + rnd(-40, 40), top, z + rnd(-40, 40), x, y, z, 1, 0);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('along', new THREE.Float32BufferAttribute(along, 3));
+    g.setAttribute('side', new THREE.Float32BufferAttribute(side, 1));
+    g.setIndex(idx);
+    const o = new THREE.Mesh(g, boltMaterial());
+    o.frustumCulled = false; o.renderOrder = 30;
+    this.scene.add(o);
+    this.items.push({ obj: o, kind: 'bolt', t: 0, life: 0.42 });
+    // one bolt lights up the land; in a row of bolts each adds only a little
+    const now = performance.now(), k = Math.max(0.12, Math.min(1, (now - (this.lastBolt || 0)) / 4000));
+    this.lastBolt = now;
+    ATMOS.uFlash.value = Math.max(ATMOS.uFlash.value, k);
+    if (k > 0.13) LIGHTS.flash(x, y + 6, z, 60, 0.3 + 0.5 * k, 0.3, '#bcd0ff');
+    for (let i = 0; i < 14 * this.quality; i++) this.fire.add({ x, y: y + 0.6, z, vx: rnd(-16, 16), vy: rnd(5, 20), vz: rnd(-16, 16), life: rnd(0.3, 0.8), s0: 0.3, s1: 0.08, c0: [0.75, 0.85, 1], c1: [0.3, 0.45, 1], grav: 22, drag: 0.6, streak: 0.06, floor: y, fin: 0 });
+    this.fire.add({ x, y: y + 2, z, life: 0.3, s0: 15, s1: 8, c0: [0.5, 0.62, 1], soft: true, a: 0.5, fin: 0 });
+    this.smoke.add({ x, y: y + 1, z, vx: 0, vy: 2.5, vz: 0, life: 2.4, s0: 2, s1: 6, c0: [0.4, 0.4, 0.42], c1: [0.6, 0.6, 0.62], a: 0.4, drag: 0.6, fin: 0.05, wind: 1 });
+  }
+
+  landslide(x, y, z, size) {
+    this.record?.('landslide', [x, y, z, size]);
+    this._fx('landslide', x, y, z, size);
+    const soil = this.soilAt?.(x, z) || [0.42, 0.38, 0.33], q = this.quality;
+    for (let i = 0; i < 26 * q; i++) {
+      const a = Math.random() * 6.28, d = rnd(0.1, 1.5) * size, px = x + Math.cos(a) * d, pz = z + Math.sin(a) * d, gy = this._ground(px, pz);
+      // dust rolls the way the slope falls
+      const gx = this._ground(px - 2, pz) - this._ground(px + 2, pz), gz = this._ground(px, pz - 2) - this._ground(px, pz + 2), k = rnd(0.75, 1.15);
+      this.later.push({ t: Math.random() * 1.1, fn: () => {
+        this.smoke.add({ x: px, y: gy + 1, z: pz, vx: gx * 1.6 + Math.cos(a) * 2, vy: rnd(0.6, 2.4), vz: gz * 1.6 + Math.sin(a) * 2, life: rnd(2.6, 5), s0: size * 0.5, s1: size * rnd(1.2, 2), c0: [soil[0] * k * 0.8, soil[1] * k * 0.8, soil[2] * k * 0.8], c1: [0.56 * k, 0.53 * k, 0.49 * k], a: 0.6, drag: 0.9, fin: 0.05, wind: 0.3 });
+        if (i % 2) this.chunks.add(px, gy + 1.5, pz, gx * 1.4 + rnd(-3, 3), rnd(2, 7), gz * 1.4 + rnd(-3, 3), rnd(0.4, 1.3), new THREE.Color(0.17 * k, 0.155 * k, 0.14 * k), false);
+      } });
+    }
   }
 
   // Conventional heavy blast (ballistic, MIRV, HPM): a jolt and a pressure wave.
@@ -811,6 +914,11 @@ export class Effects {
       case 'burn': this._burn(a[0], a[1], a[2], a[3], a[4]); break;
       case 'wreck': this.wreck(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]); break;
       case 'quake': this.quake(a[0], a[1], a[2], a[3]); break;
+      case 'bolt': this.bolt(a[0], a[1], a[2]); break;
+      case 'tsunami': this.onTsunami?.(...a); break;
+      case 'super': this.onSuper?.(...a); break;
+      default: ACTS[name]?.(this, ...a);
+      case 'landslide': this.landslide(a[0], a[1], a[2], a[3]); break;
     }
   }
 
@@ -820,6 +928,11 @@ export class Effects {
       l.t -= dt;
       if (l.t <= 0) { this.later.splice(i, 1); l.fn(); }
     }
+    for (let i = this.extra.length - 1; i >= 0; i--) {
+      const x = this.extra[i];
+      x.t += dt;
+      if (x.t < x.life) x.update(x.t); else { x.dispose(); this.extra.splice(i, 1); }
+    }
     for (let i = this.items.length - 1; i >= 0; i--) {
       const it = this.items[i];
       it.t += dt;
@@ -827,6 +940,7 @@ export class Effects {
       if (k >= 1) {
         this.scene.remove(it.obj);
         it.obj.material.dispose();
+        if (it.kind === 'bolt') it.obj.geometry.dispose();
         this.items.splice(i, 1);
         continue;
       }
@@ -834,6 +948,7 @@ export class Effects {
       if (it.t < 0) { o.visible = false; continue; }
       o.visible = true;
       switch (it.kind) {
+        case 'bolt': o.material.uniforms.k.value = (1 - k) ** 1.5 * (0.55 + 0.45 * Math.sin(it.t * 95)); break;
         case 'ring': o.scale.setScalar(it.size * (0.12 + (1 - (1 - k) ** 2.4) * 0.88)); o.material.opacity = it.alpha * (1 - k) ** 1.4; break;
         case 'shockdome': { const s = it.size * (0.1 + (1 - (1 - k) ** 2) * 0.9); o.scale.set(s, s * 0.6, s); o.material.uniforms.opacity.value = 0.55 * (1 - k); break; }
         case 'rad': o.material.opacity = 0.55 * Math.min(1, it.t) * Math.min(1, (it.life - it.t) / 2) * (0.75 + 0.25 * Math.sin(it.t * 6)); break;
@@ -865,6 +980,8 @@ export class Effects {
 
   dispose() {
     for (const it of this.items) this.scene.remove(it.obj);
+    for (const x of this.extra) x.dispose();
+    this.extra = [];
     for (const s of this.scorches) this.scene.remove(s.obj);
     for (const w of this.wrecks) this.scene.remove(w.root);
     for (const r of this.rubbles) { this.scene.remove(r); r.dispose(); }

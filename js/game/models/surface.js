@@ -257,6 +257,14 @@ const FRAG_COLOR = `
   }
   // dust and mud toward the ground
   base = mix(base, vec3(0.2, 0.165, 0.12), clean * vFx.w * clamp(0.5 - vObj.y * 0.75, 0.0, 0.42) * (kind == 0.0 && det > 6.5 ? 0.0 : 1.0) * step(-0.05, vObj.y) * step(0.5, vSt.z + 1.0));
+  // snow lies on roofs, decks and hulls; rain makes everything shine
+  if (uSeason.x > 0.02 && clean > 0.0) {
+    float up = normalize(vObjN).y;
+    float lie = smoothstep(0.55, 0.85, up) * smoothstep(1.0 - uSeason.x * 0.85, 1.25 - uSeason.x * 0.85, texture2D(uDetail, uv * 0.13 + seed).g * 0.7 + texture2D(uCloudTex, uv * 0.05 + seed).r * 0.5);
+    base = mix(base, vec3(0.66, 0.71, 0.78), lie * 0.9);
+    gRough = mix(gRough, 0.9, lie); gMetal *= 1.0 - lie; gH *= 1.0 - lie;
+  }
+  gRough = mix(gRough, gRough * 0.45, uSeason.w * 0.8); base *= 1.0 - 0.14 * uSeason.w;
   // battle damage: soot patches, then a burnt-out shell with embers
   float dm = vSt.z;
   if (dm > 0.01) {
@@ -339,7 +347,7 @@ function skin(material) {
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += gGlow;')
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>${FRAG_AO}`);
   };
-  material.customProgramCacheKey = () => `model-${material.type}-v7-${GFX.p.water > 1 ? 1 : 0}`;
+  material.customProgramCacheKey = () => `model-${material.type}-v8-${GFX.p.water > 1 ? 1 : 0}`;
   return material;
 }
 

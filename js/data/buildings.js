@@ -2,18 +2,30 @@
 // produce: resources added per second at full power.
 // index: bonus to a national index while the building stands.
 
+// Reload time in seconds, for every unit and building that carries the weapon.
+export const RELOAD = { ballistic: 180, hypersonic: 300, mirv: 600 };
+
+// A nuclear missile only falls to three ABMs launched together: the first two
+// tear its shield open, the third one destroys it.
+export const NUKE_SHIELD = { abms: 3, window: 3, reach: 1.5 };
+
 // Nuclear strikes need enriched uranium, and each launcher can fire one every 30 minutes.
 export const NUCLEAR_COOLDOWN = 1800;
-export const NUCLEAR = { id: 'nuclear', name: 'Nuclear strike', range: 900, dmg: 3500, splash: 39, cost: { treasury: 15000, minerals: 1200, oil: 300, enriched: 100 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 25, nuke: true };
+export const NUCLEAR = { id: 'nuclear', name: 'Nuclear strike', range: 2100, dmg: 3500, splash: 39, cost: { treasury: 15000, minerals: 1200, oil: 300, enriched: 100 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 25, nuke: true };
 
 // Hydrogen bomb: dropped by a stealth bomber flying over the target. Twice the
 // price of a nuclear missile and twice its power, with several shockwaves.
-export const HBOMB = { id: 'hbomb', name: 'Hydrogen bomb', range: 900, dmg: 7000, splash: 78, cost: { treasury: 22000, minerals: 2400, oil: 600, enriched: 200 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 40, nuke: true, hbomb: true, desc: 'The bomber flies over the target and drops it: twice the blast of a nuclear missile, with several shockwaves' };
+export const HBOMB = { id: 'hbomb', name: 'Hydrogen bomb', range: 2100, dmg: 7000, splash: 78, cost: { treasury: 22000, minerals: 2400, oil: 600, enriched: 200 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 40, nuke: true, hbomb: true, desc: 'The bomber flies over the target and drops it: twice the blast of a nuclear missile, with several shockwaves' };
 
-// Limits per nation. Units need homes: each unit takes one place, and the
-// capitol (150), houses (25) and residential complexes (100) provide them.
+// Atomic bomb: the stealth bomber's other heavy bomb, halfway between the
+// nuclear missile and the hydrogen bomb in price and power.
+export const ATOMIC = { id: 'abomb', name: 'Atomic bomb', range: 2100, dmg: 5200, splash: 57, cost: { treasury: 18500, minerals: 1800, oil: 450, enriched: 150 }, cooldown: NUCLEAR_COOLDOWN, targeted: true, stabilityHit: 32, nuke: true, desc: 'The bomber flies over the target and drops it: stronger than a nuclear missile, weaker than the hydrogen bomb' };
+
+// Limits per nation. Every unit (soldiers, vehicles, ships and aircraft) counts
+// toward the population: each takes one place, and the capitol (60), houses
+// (10) and residential complexes (40) provide them.
 export const MAX_BUILDINGS = 50;
-export const MAX_POPULATION = 500;
+export const MAX_POPULATION = 200;
 export const MAX_CAPITOLS = 3;
 export const CAPITOL_SPACING = 90; // capitols can't stand closer than this to each other
 
@@ -37,7 +49,7 @@ export const BUILDINGS = {
   capitol: {
     name: 'Capitol', cat: 'Strategic', radius: 7, hp: 3800, armor: 0.4, vision: 55,
     role: 'Seat of government. Collects taxes and has an airstrip for refuelling. Up to 3, well apart: lose the last one and your nation can surrender or fight on to the last unit.',
-    cost: { treasury: 9000, minerals: 1500, oil: 200 }, build: 60, power: -10, airbase: true, housing: 150, limit: 3,
+    cost: { treasury: 9000, minerals: 1500, oil: 200 }, build: 60, power: -10, airbase: true, housing: 60, limit: 3,
     produces: ['builder'],
   },
   gas_rig: {
@@ -83,13 +95,13 @@ export const BUILDINGS = {
   },
   house: {
     name: 'House', cat: 'Society', radius: 3, hp: 450, armor: 0.1, vision: 18,
-    role: 'Homes for 25 people: more taxes, more mouths to feed.',
-    cost: { treasury: 350, minerals: 50 }, build: 10, power: -1, housing: 25, homes: true,
+    role: 'Homes for 10: more room for units, more taxes, more mouths to feed.',
+    cost: { treasury: 350, minerals: 50 }, build: 10, power: -1, housing: 10, homes: true,
   },
   complex: {
     name: 'Residential complex', cat: 'Society', radius: 6, hp: 2400, armor: 0.3, vision: 24,
-    role: 'Apartment towers for 100 people.',
-    cost: { treasury: 4200, minerals: 800, oil: 60 }, build: 36, power: -6, housing: 100, homes: true,
+    role: 'Apartment towers: homes for 40.',
+    cost: { treasury: 4200, minerals: 800, oil: 60 }, build: 36, power: -6, housing: 40, homes: true,
   },
   army_base: {
     name: 'Army base', cat: 'Military', radius: 6, hp: 1500, armor: 0.3, vision: 34,
@@ -145,9 +157,9 @@ export const BUILDINGS = {
     role: 'Hidden silo. Enemies only find it with scouts flying right over it.',
     cost: { treasury: 3200, minerals: 600, oil: 100 }, build: 40, power: -9,
     abilities: [
-      { id: 'ballistic', name: 'Conventional strike', range: 900, dmg: 800, splash: 20, cost: { treasury: 1800, minerals: 280, oil: 90 }, cooldown: 45, targeted: true },
-      { id: 'mirv', name: 'MIRV strike', range: 900, dmg: 520, splash: 15, warheads: 6, spread: 26, cost: { treasury: 3400, minerals: 520, oil: 140 }, cooldown: 75, targeted: true, desc: 'Our heaviest conventional missile: 6 warheads split before impact' },
-      { id: 'hpm', name: 'HPM hypersonic', range: 900, dmg: 563, splash: 11, cost: { treasury: 3000 }, cooldown: 60, targeted: true, salvo: 4, interval: 3, desc: 'Very fast and manoeuvring: cannot be intercepted. Up to 4 in a row, 3 s apart' },
+      { id: 'ballistic', name: 'Conventional strike', range: 2100, dmg: 800, splash: 20, cost: { treasury: 1800, minerals: 280, oil: 90 }, cooldown: RELOAD.ballistic, targeted: true },
+      { id: 'mirv', name: 'MIRV strike', range: 2100, dmg: 520, splash: 15, warheads: 6, spread: 26, cost: { treasury: 3400, minerals: 520, oil: 140 }, cooldown: RELOAD.mirv, targeted: true, desc: 'Our heaviest conventional missile: 6 warheads split before impact' },
+      { id: 'hpm', name: 'HPM hypersonic', range: 2100, dmg: 563, splash: 11, cost: { treasury: 3000 }, cooldown: RELOAD.hypersonic, targeted: true, salvo: 4, interval: 3, desc: 'Very fast and manoeuvring: cannot be intercepted. Up to 4 in a row, 3 s apart' },
     ],
     nuclear: NUCLEAR,
   },

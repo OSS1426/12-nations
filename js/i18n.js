@@ -30,6 +30,7 @@ let cache = new Map();    // source -> translation
 let produced = new Set(); // our own output, so it is not translated twice
 let observer = null;
 const listeners = new Set();
+let names = new Set();    // players' nicknames: they stay as they are inside a sentence
 
 function stored() {
   try { return localStorage.getItem(KEY); } catch { return null; }
@@ -38,6 +39,8 @@ function stored() {
 export function currentLang() { return lang; }
 export function langInfo(id = lang) { return LANGS.find((l) => l.id === id) || LANGS[0]; }
 export function onLangChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
+
+export function properNames(list) { names = new Set(list); cache = new Map(); }
 
 // Text in the current language, for code that builds strings itself.
 export function t(text) { return lang === 'en' || !dict ? text : translate(text); }
@@ -77,9 +80,10 @@ function lookup(core, depth = 0) {
       let whole = true;
       const vals = m.slice(1).map((v, i) => {
         if (p.slots[i] !== '*') return v;
-        const t = piece(v, depth + 1);
-        if (t === v && /[A-Za-z]/.test(v)) whole = false;
-        return t;
+        if (names.has(v)) return v;
+        const t = lookup(v.trim(), depth + 1);
+        if (t === undefined && /[A-Za-z]/.test(v)) whole = false; // (MIRV stays MIRV in some languages: that is known)
+        return t === undefined ? v : t;
       });
       if (!whole) continue;
       r = p.out.replace(/\{(\*|n)\}/g, () => vals.shift() ?? '');
@@ -100,18 +104,22 @@ function lookup(core, depth = 0) {
     const t = core.split(', ').map((x) => lookup(x.trim(), 4));
     if (t.every((x) => x !== undefined)) return t.join(dict.get('__comma') || ', ');
   }
-  const c = core.indexOf(': ');
-  if (c > 0 && c < core.length - 2) {
-    const a = core.slice(0, c), b = core.slice(c + 2);
-    const ta = piece(a, depth + 1), tb = piece(b, depth + 1);
-    if (ta !== a || tb !== b) return `${ta}: ${tb}`;
-  }
   // sentences (no look-behind: older Safari can't parse it)
   const sentences = [];
   const re = /[.!?]\s+(?=[A-Z0-9])/g;
   let start = 0, mm;
   while ((mm = re.exec(core))) { sentences.push(core.slice(start, mm.index + 1)); start = re.lastIndex; }
   sentences.push(core.slice(start));
+  if (sentences.length > 1) {
+    const t = sentences.map((x) => lookup(x.trim(), depth + 1));
+    if (t.every((x) => x !== undefined)) return t.join(' ');
+  }
+  const c = core.indexOf(': ');
+  if (c > 0 && c < core.length - 2) {
+    const a = core.slice(0, c), b = core.slice(c + 2);
+    const ta = piece(a, depth + 1), tb = piece(b, depth + 1);
+    if (ta !== a || tb !== b) return `${ta}: ${tb}`;
+  }
   if (sentences.length > 1) return tryParts(sentences, ' ');
   return undefined;
 }
@@ -142,6 +150,9 @@ function translate(src) {
 // from it: text nodes, labels, and paragraphs translated whole.
 let origText = new WeakMap(), origAttr = new WeakMap(), origBlock = new WeakMap();
 
+// Text people wrote themselves (chat, nicknames) is marked translate="no".
+const off = (el) => !!el?.closest?.('[translate="no"]');
+
 function doText(node) {
   const v = node.nodeValue;
   if (!v || produced.has(v) || !/[A-Za-z]/.test(v)) return;
@@ -164,10 +175,10 @@ function doEl(el) {
 }
 
 // A paragraph with bold words or icons, translated whole when the dictionary
-// has it (the bold and icons are dropped then).
+// has it (the icons are dropped then; <b> in a translation is kept).
 function doBlock(el) {
   if (!BLOCKS.has(el.nodeName) || !el.firstElementChild) return false;
-  for (const c of el.querySelectorAll('*')) if (!INLINE.has(c.nodeName) && !(c.closest('svg') && c.closest('svg') !== c)) return false;
+  for (const c of el.querySelectorAll('*')) if (!INLINE.has(c.nodeName) && !c.matches('span.note') && !(c.closest('svg') && c.closest('svg') !== c)) return false;
   const text = el.textContent.replace(/\s+/g, ' ').trim();
   if (!text || produced.has(text) || !/[A-Za-z]/.test(text)) return false;
   const core = text;
@@ -177,10 +188,15 @@ function doBlock(el) {
     const v = nums.length ? dict.get(core.replace(NUM, '{n}')) : undefined;
     if (v !== undefined) r = v.replace(/\{n\}/g, () => nums.shift() ?? '');
   }
-  if (r === undefined) return false;
-  produced.add(r);
+  if (r === undefined) {
+    // put together from sentences and patterns: only when nothing stays English
+    r = lookup(core);
+    if (r === undefined || [...names].reduce((t, x) => t.split(x).join(''), r).match(/[a-z]{3,}/)) return false;
+  }
   origBlock.set(el, el.innerHTML);
-  el.textContent = r;
+  // only <b> is let through: a player's name inside the text must never become markup
+  if (/<b>/.test(r)) el.innerHTML = r.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/&lt;(\/?b)>/g, '<$1>'); else el.textContent = r;
+  produced.add(el.textContent);
   return true;
 }
 
@@ -208,14 +224,16 @@ function restore() {
 const LABELLED = new Set(['INPUT', 'TEXTAREA', 'CANVAS']);
 
 function walk(root) {
-  if (root.nodeType === 3) { if (!SKIP.has(root.parentNode?.nodeName)) doText(root); return; }
+  if (root.nodeType === 3) { if (!SKIP.has(root.parentNode?.nodeName) && !off(root.parentNode)) doText(root); return; }
   if (root.nodeType !== 1) return;
+  if (off(root)) return;
   if (SKIP.has(root.nodeName)) { if (LABELLED.has(root.nodeName)) doEl(root); return; }
   doEl(root);
   if (doBlock(root)) return;
   const it = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode: (n) => {
       if (n.nodeType !== 1) return NodeFilter.FILTER_ACCEPT;
+      if (n.getAttribute('translate') === 'no') return NodeFilter.FILTER_REJECT;
       if (SKIP.has(n.nodeName)) { if (LABELLED.has(n.nodeName)) doEl(n); return NodeFilter.FILTER_REJECT; }
       if (doBlock(n)) { doEl(n); return NodeFilter.FILTER_REJECT; }
       return NodeFilter.FILTER_ACCEPT;
@@ -234,7 +252,7 @@ function watch() {
   walk(document.body);
   observer = new MutationObserver((list) => {
     for (const r of list) {
-      if (r.type === 'characterData') { if (!SKIP.has(r.target.parentNode?.nodeName)) doText(r.target); } else if (r.type === 'attributes') doEl(r.target);
+      if (r.type === 'characterData') { if (!SKIP.has(r.target.parentNode?.nodeName) && !off(r.target.parentNode)) doText(r.target); } else if (r.type === 'attributes') doEl(r.target);
       else for (const n of r.addedNodes) walk(n);
     }
   });

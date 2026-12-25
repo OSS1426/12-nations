@@ -72,6 +72,14 @@ export const ROCKETS = {
     fins(k, 4, -1.7, r * 0.66, 1.15, 0.8, 0.72, 0.42, P.dark, { th: 0.07 }); k.lathe([[r * 1.38, 0], [r * 1.42, 0.42]], P.dark, -2.35, 0, 0, { axis: 'x', seg: 26, double: true }); k.cyl(r * 0.42, 0.3, P.steel, -2.25, 0, 0, { axis: 'x', seg: 14 });
     if (k.hi) { for (const x of [-0.35, 0.5]) k.box(0.22, 0.14, 0.1, P.steel, x, r * 0.97, 0, { b: 0.02 }); k.digits('83', 0.42, P.lineY, [-0.9 + 0.4, -0.2, r + 0.01], 'z', 1); }
   },
+  // free-fall atomic bomb: a round, riveted casing with a boxed tail
+  abomb(k) {
+    k.meta.ground = false;
+    const r = 0.84;
+    k.lathe([[r * 0.3, 0], [r * 0.62, 0.5], [r * 0.92, 1.0], [r, 1.55], [r * 0.98, 2.1], [r * 0.82, 2.65], [r * 0.5, 3.02], [0, 3.16]], P.supDk, -1.3, 0, 0, { axis: 'x', seg: 26, crease: 55 }); band(k, r, 0.3, P.lineY, 0.1, 26); band(k, r, 0.08, P.team, 0.52, 26); band(k, r * 0.93, 0.05, P.dark, -0.32, 26);
+    fins(k, 4, -1.35, r * 0.4, 0.95, 0.85, 0.62, 0.2, P.dark, { th: 0.07 }); k.at([-1.75, 0, 0], [45, 0, 0], () => { for (const s of [1, -1]) { k.box(0.6, 0.05, 1.3, P.dark, 0, s * 0.65, 0, { b: 0.01 }); k.box(0.6, 1.3, 0.05, P.dark, 0, 0, s * 0.65, { b: 0.01 }); } });
+    if (k.hi) for (let i = 0; i < 14; i++) k.at([0.75, 0, 0], [i * 25.7, 0, 0], () => k.box(0.07, 0.05, 0.05, P.steel, 0, r * 0.97, 0, { flat: true }));
+  },
   // hypersonic glider
   hpm(k) {
     k.meta.ground = false;
