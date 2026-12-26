@@ -24,13 +24,14 @@ export const WORTH = {
 const FEEDS = { power_plant: 6, oil_derrick: 5, farm_water: 5, mine: 4.5, gas_rig: 5, uranium_mine: 4.5, enrichment: 6, radar: 3 }; // what a raid is after
 const FLEET = new Set(['destroyer', 'corvette', 'submarine', 'drone_boat', 'carrier', 'ssbn']);
 const WINGS = new Set(['fighter', 'helicopter', 'stealth_bomber', 'drone']);
+const AIRGUNS = new Set(['aa_gun', 'sam_launcher']);
 const NUKES = new Set(['nuclear', 'abomb', 'hbomb']);
 
 export class War {
   constructor(ai) {
     this.ai = ai;
     this.ops = [];
-    this.next = ai.L.firstWave;
+    this.next = ai.L.firstWave * 1.4;
     this.waves = 0;
     this.skill = {}; // how well each kind of operation went so far
     this.tally = {};
@@ -73,7 +74,7 @@ export class War {
   danger(at, r, air = false) {
     const { ai } = this, now = ai.m.time;
     let v = 0;
-    for (const s of ai.seen.values()) if (now - s.t < 25 && UNITS[s.d].weapon && Math.hypot(s.x - at.x, s.z - at.z) < r && (!air || ['aa_gun', 'fighter', 'destroyer', 'corvette', 'carrier'].includes(s.d))) v += price(UNITS[s.d].cost);
+    for (const s of ai.seen.values()) if (now - s.t < 25 && UNITS[s.d].weapon && Math.hypot(s.x - at.x, s.z - at.z) < r && (!air || ['aa_gun', 'sam_launcher', 'fighter', 'destroyer', 'corvette', 'carrier'].includes(s.d))) v += price(UNITS[s.d].cost);
     if (air) for (const k of ai.known) if (k.defId === 'sam_site' && Math.hypot(k.x - at.x, k.z - at.z) < 85) v += 2200;
     return v;
   }
@@ -108,10 +109,11 @@ export class War {
   _launch() {
     const { ai } = this, { L } = ai, now = ai.m.time;
     // together is better: when one operation strikes, the air force joins in
-    const joint = L.rank === 2 && this.ops.some((o) => o.phase === 'fight' && now - o.t < 12) && !this.ops.some((o) => o.as === 'air' || o.as === 'raid');
-    const back = L.rank === 2 && ai.reeling && !this.riposte; // hit hard: strike back at once
+    const joint = L.rank === 2 && ai.heat > 0.5 && this.ops.some((o) => o.phase === 'fight' && now - o.t < 12) && !this.ops.some((o) => o.as === 'air' || o.as === 'raid');
+    const back = L.rank === 2 && ai.heat > 0.3 && ai.reeling && !this.riposte; // hit hard: strike back at once
     if (!ai.reeling) this.riposte = false;
-    if ((now < this.next && !joint && !back) || this.ops.length >= L.ops) return;
+    const calm = 1 - ai.heat;
+    if ((now < this.next && !joint && !back) || this.ops.length >= 1 + Math.round((L.ops - 1) * (1 - calm))) return;
     const late = now > this.next + L.waveGap * 1.6;
     const list = Object.entries(L.kinds).map(([k, w]) => {
       const same = this.ops.filter((o) => o.as === k).length;
@@ -122,7 +124,7 @@ export class War {
       if (!o) continue;
       this.waves++;
       if (back) this.riposte = true;
-      if (!joint) this.next = now + L.waveGap * (ai.foePower * 1.5 < ai.power ? 0.6 : 1);
+      if (!joint) this.next = now + L.waveGap * (ai.foePower * 1.5 < ai.power ? 0.6 + calm * 0.6 : 1) * (1 + calm * 1.2);
       return;
     }
     if (now > this.next + 12) this.next = Math.max(this.next, now - L.waveGap * 1.7); // try again soon
@@ -134,10 +136,20 @@ export class War {
     return op;
   }
 
+  // The most it sends out at once: a small part of the army at first, all of it
+  // when its temper is up.
+  _most() { const { ai } = this, h = ai.heat; return h > 0.92 ? Infinity : ai.L.waveValue * (0.8 + h * 3) + ai.power * h * 0.7; }
+  _few(pool) {
+    let v = 0;
+    const most = this._most();
+    return most === Infinity ? pool : pool.filter((e, i) => (i < 3 || v < most) && ((v += valueOf(e)), true));
+  }
+
   // How much an attack should weigh: more than what waits there, but never so
   // much that it never comes.
   _enough(v, n, late) {
     const { ai } = this, { L } = ai;
+    if (v >= this._most() * 0.9) return true; // all it dares to send by now
     const need = L.rank ? clamp(ai.foePower * (0.45 + L.rank * 0.15), L.waveValue * (1 + Math.min(this.waves, 8) * 0.12), 26000) : L.waveValue + Math.min(this.waves, 5) * 1800;
     return v >= need || (late && n >= (L.rank === 2 ? 5 : 6));
   }
@@ -164,12 +176,13 @@ export class War {
     const H = ai.p.home;
     let pool = this.free((e) => e.weapon && e.domain === 'ground' && dist(e, H) < 190);
     // some anti-aircraft guns stay, and part of the army on the higher levels
-    const guns = pool.filter((e) => e.defId === 'aa_gun').slice(0, 1 + L.rank);
+    const guns = pool.filter((e) => AIRGUNS.has(e.defId)).slice(0, 1 + L.rank);
     pool = pool.filter((e) => !guns.includes(e));
     if (L.rank && ai.foePower > ai.power * 0.7 && !late) pool = pool.sort((a, b) => valueOf(b) - valueOf(a)).slice(0, Math.ceil(pool.length * 0.85));
+    pool = this._few(pool);
     if (!this._enough(pool.reduce((s, e) => s + valueOf(e), 0), pool.length, late)) return null;
     const cap = ai.known.filter((k) => k.defId === 'capitol' && k.owner === ai.foe.index).sort((a, b) => this.danger(a, 80) - this.danger(b, 80))[0];
-    const to = (this.waves % 3 === 2 && L.rank ? this._goal(H, WORTH) : cap) || cap || (L.rank ? this._goal(H, WORTH) : null) || ai.foe.home;
+    const to = (ai.heat < 0.35 ? this._goal(H, FEEDS) : this.waves % 3 === 2 && L.rank ? this._goal(H, WORTH) : cap) || cap || (L.rank ? this._goal(H, WORTH) : null) || ai.foe.home;
     // a second group comes from the side
     if (L.rank === 2 && pool.length >= 9 && ai.rng.chance(0.65) && this.ops.length + 1 < L.ops) {
       const S = this.staging('ground'), d = dist(S, to) || 1, side = ai.rng.chance(0.5) ? 1 : -1, off = Math.min(150, d * 0.45);
@@ -196,7 +209,7 @@ export class War {
     if (!to) return null;
     // a few fighters stay to guard the sky at home
     const guard = L.rank && ai.foeMix.air > 0.2 ? pool.filter((e) => e.defId === 'fighter').slice(0, Math.floor(pool.length / 4)) : [];
-    return this._new('air', pool.filter((e) => !guard.includes(e)), to);
+    return this._new('air', this._few(pool.filter((e) => !guard.includes(e))), to);
   }
 
   _raidOp() {
@@ -205,7 +218,7 @@ export class War {
     if (pool.length < 3 + (ai.L.rank === 2 ? 0 : 1)) return null;
     const to = this._goal(ai.p.home, FEEDS, { air: true });
     if (!to || ((this.skill.raid ?? 1) < 0.6 && this.danger(to, 70, true) > 1500)) return null;
-    return this._new('raid', pool, to);
+    return this._new('raid', this._few(pool), to);
   }
 
   _seaOp(late) {
@@ -214,6 +227,7 @@ export class War {
     let pool = this.free((e) => FLEET.has(e.defId));
     if (pool.length > 5 && L.rank) pool = pool.slice(0, Math.ceil(pool.length * 0.85)); // a guard for the home coast
     if (pool.length < (L.rank === 2 ? 3 : 4) - (late ? 1 : 0)) return null;
+    pool = this._few(pool);
     const ship = L.rank && this._nearestSeen(this._mid(pool), ['sea', 'sub'], 380);
     const goal = ship || this._goal(ai.p.home, WORTH, { coast: true }) || ai.foe.home;
     const at = this._offshore(goal, this._mid(pool));
@@ -243,8 +257,8 @@ export class War {
     if (!m.world.hasSea || (this.byLand && (L.rank < 2 || ai.m.time < 500))) return null;
     const H = ai.p.home;
     let troops = this.free((e) => e.weapon && e.domain === 'ground' && dist(e, H) < 220);
-    const guns = troops.filter((e) => e.defId === 'aa_gun').slice(0, 1 + L.rank);
-    troops = troops.filter((e) => !guns.includes(e)).sort((a, b) => valueOf(b) - valueOf(a));
+    const guns = troops.filter((e) => AIRGUNS.has(e.defId)).slice(0, 1 + L.rank);
+    troops = this._few(troops.filter((e) => !guns.includes(e)).sort((a, b) => valueOf(b) - valueOf(a)));
     const ships = this.free((e) => e.defId === 'landing_ship' && e.cargo && !e.cargo.length);
     ai.needs.landing_ship = this.byLand ? 1 : Math.min(L.rank * 3, Math.max(1, Math.ceil(troops.length / 5)));
     if (!ships.length || troops.length < 5) return null;
@@ -529,7 +543,9 @@ export class War {
   _strikes() {
     const { ai } = this, { L } = ai, m = ai.m, S = ai.p.stocks, now = m.time;
     const ids = L.strikes.filter((id) => !NUKES.has(id) && !(id === 'mirv' && now < 600 * L.pace));
-    const ready = this._ready(ids);
+    const heat = ai.heat;
+    if (heat < 0.12) return; // no missiles in the first minutes
+    let ready = this._ready(ids);
     if (!ready.length) return;
     const spare = () => Math.min(S.treasury - ai.fund, ai.purse.shells + (ai.reeling && L.rank === 2 ? ai.purse.army * 0.5 : 0));
     const fire = (q, t, n = 1) => {
@@ -542,14 +558,16 @@ export class War {
     const reach = (q, k) => dist(q.e, k) < q.ab.range;
     if (L.rank < 2) {
       for (const q of ready) {
-        if (spare() < (q.ab.cost.treasury || 0) || ai.rng.chance(0.5)) continue;
+        if (spare() < (q.ab.cost.treasury || 0) || ai.rng.chance(0.96 - heat * 0.46)) continue;
         const t = ai.known.filter((k) => reach(q, k)).sort((a, b) => (WORTH[b.defId] ?? 1) - (WORTH[a.defId] ?? 1))[ai.rng.chance(0.7) ? 0 : 1];
-        if (t) { fire(q, t, L.rank ? 3 : 2); return; }
+        if (t) { fire(q, t, 1 + Math.round(heat * (L.rank ? 2 : 1))); return; }
       }
       return;
     }
     // hard: all launchers together, so that the defence can't stop them all;
     // the target is what this volley can bring down
+    if (now - this.volleyT < 150 * (1 - heat)) return;
+    ready = ready.slice(0, Math.ceil(ready.length * (0.25 + 0.75 * heat)));
     const fight = this.ops.some((o) => o.phase === 'fight'), big = ready.reduce((s, q) => s + q.ab.dmg * (q.ab.salvo || 1) * (q.ab.warheads ? 2.5 : 1), 0);
     if (!fight && !ai.reeling && now - this.volleyT < 40 && big < 2400) return;
     const abm = (k) => ai.known.filter((a) => a.defId === 'abm_site' && dist(a, k) < 130).length;
@@ -600,7 +618,7 @@ export class War {
 
   _nuke() {
     const { ai } = this, { L } = ai, m = ai.m, p = ai.p;
-    if (m.time < L.nukeTime || p.stability < (L.rank === 2 ? 34 : 50) || (L.rank < 2 && !ai.rng.chance(L.nuke * 0.2))) return;
+    if (m.time < L.nukeTime || ai.heat < L.nukeHeat || p.stability < (L.rank === 2 ? 34 : 50) || (L.rank < 2 && !ai.rng.chance(L.nuke * 0.2))) return;
     const ready = this._ready(L.strikes.filter((id) => NUKES.has(id)));
     if (!ready.length) return;
     // never where our own people are
@@ -617,7 +635,7 @@ export class War {
     const { ai } = this, m = ai.m, i = ai.index;
     const live = m.supers.live.find((s) => s.by === i && s.def.aim === 'steer');
     if (live) { const t = ai.known.filter((k) => dist(k, { x: live.px, z: live.pz }) > 9).sort((a, b) => dist(a, { x: live.px, z: live.pz }) - dist(b, { x: live.px, z: live.pz }))[0]; if (t) m.superSteer(i, t.x, t.z); }
-    if (!m.supers.ready(i) || !ai.known.length) return;
+    if (!m.supers.ready(i) || !ai.known.length || ai.heat < ai.L.superHeat) return;
     const def = m.supers.def(i), t = this._cluster(Math.max(30, def.r * 0.75), (k) => m.supers.check(i, k.x, k.z).ok);
     if (t && t.v > 5000) m.superWeapon(i, t.x, t.z);
   }

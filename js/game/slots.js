@@ -1,4 +1,4 @@
-// Three save slots per player. Signed-in players keep them on the game
+// Five save slots per player. Signed-in players keep them on the game
 // server, so a battle saved on a phone can be loaded on a computer. Offline
 // (no game server) the slots live in this browser.
 //
@@ -7,7 +7,7 @@
 
 import { api } from '../net/api.js';
 
-export const SLOTS = 3;
+export const SLOTS = 5;
 const AUTO = 0; // the auto save every 5 minutes: signed-in players can load it on any device
 
 const localKey = (player, slot) => `12n-slot:${player?.nickname || 'guest'}:${slot}`;
@@ -45,7 +45,7 @@ async function unpack(str) {
   return JSON.parse(await new Response(stream).text());
 }
 
-// [{ slot, empty } | { slot, summary, savedAt }] for slots 1..3, then the online
+// [{ slot, empty } | { slot, summary, savedAt }] for slots 1..5, then the online
 // auto save ({ slot: 0, auto: true, ... }) if there is one.
 export async function listSlots() {
   const out = Array.from({ length: SLOTS }, (_, i) => ({ slot: i + 1, empty: true }));
@@ -72,7 +72,11 @@ export async function saveSlot(slot, save) {
   const data = await pack(save);
   const summary = summarize(save);
   if (cloud()) {
-    await api.call('putSave', { slot, data, summary });
+    try { await api.call('putSave', { slot, data, summary }); } catch (err) {
+      // a game server from before build 12 knows three slots
+      if (slot > 3 && err.code === 'bad_request' && /1, 2 or 3/.test(err.message)) throw new Error('Slots 4 and 5 need the newest game server script. Use slot 1, 2 or 3 for now.');
+      throw err;
+    }
     return true;
   }
   const key = localKey(api.player(), slot);

@@ -194,6 +194,68 @@ export const LAND = {
     });
   },
 
+  sam_launcher(k) {
+    const t = k.tier;
+    truckWheels(k, [-2.05, -0.95, 1.85], 1.02, 0.54, 0.4);
+    k.box(5.3, 0.24, 0.92, P.dark, -0.1, 0.64, 0);
+    // armoured cab with the crew in front of the launcher
+    k.prism([[1.18, 0.8], [2.74, 0.74], [2.92, 1.22], [2.5, 1.98], [1.34, 2.06], [1.18, 1.88]], 2.12, P.camo, { b: 0.06, taper: (x, y) => (y > 1.25 ? 1 - (y - 1.25) * 0.16 : 1) });
+    k.at([2.72, 1.6, 0], [0, 0, 29], () => k.mir(() => k.box(0.04, 0.58, 0.82, P.glass, 0, -0.3, 0.46, { flat: true })));
+    k.mir(() => {
+      k.box(0.72, 0.4, 0.04, P.glass, 1.84, 1.4, 1.02, { r: [-6, 0, 0], flat: true });
+      k.box(1.0, 0.06, 0.44, P.camoDk, 1.86, 1.12, 1.02, { b: 0.02 });
+      for (const x of [-2.05, -0.95]) k.box(1.04, 0.05, 0.44, P.camoDk, x, 1.12, 1.02, { b: 0.02 });
+      k.box(0.86, 0.46, 0.36, P.camoDk, 0.48, 0.52, 0.92, { b: 0.04 });
+      // stabilisers, folded up on the road
+      k.box(0.2, 0.6, 0.2, P.steel, -2.72, 0.34, 0.8); k.cyl(0.21, 0.06, P.steel, -2.72, 0.3, 0.8, { seg: 10 });
+      if (k.hi) { k.pipe([[2.6, 1.78, 1.0], [2.78, 1.84, 1.24]], 0.02, P.gun); k.box(0.06, 0.3, 0.16, P.gun, 2.78, 1.56, 1.27, { flat: true }); k.box(0.46, 0.05, 0.3, P.steel, 1.36, 0.6, 1.02, { flat: true }); k.box(0.7, 0.14, 0.2, P.tarp, 0.5, 1.02, 0.96, { b: 0.05 }); }
+    });
+    k.box(0.1, 0.34, 1.96, P.camoDk, 2.92, 0.62, 0, { b: 0.03 }); if (k.hi) k.box(0.06, 0.2, 1.0, P.grille, 2.93, 1.0, 0, { r: [0, 0, -18], flat: true });
+    headlights(k, 2.98, 0.8, 0.76); taillights(k, -2.8, 0.78, 0.84);
+    k.box(0.96, 0.035, 1.5, P.team, 1.86, 2.03, 0, { flat: true, r: [0, 0, -4] });
+    if (k.hi) { k.box(0.2, 0.12, 0.3, P.beacon, 1.5, 2.06, 0.7, { b: 0.03 }); k.antenna(1.28, 1.98, -0.9, 1.7, P.gun, { lean: -0.25 }); smokeTubes(k, 2.3, 1.98, 0.75); }
+    k.box(3.8, 0.13, 2.0, P.camoDk, -0.95, 0.94, 0);
+    // tracking radar: a flat array on a folding mast behind the cab
+    k.box(0.5, 0.55, 1.1, P.camo, 0.72, 1.06, 0, { b: 0.05 });
+    k.cyl(0.1, 0.95, P.gun, 0.72, 1.6, 0);
+    k.part('radar', [0.72, 2.6, 0], { spin: 1.9 }, () => {
+      k.cyl(0.15, 0.14, P.camoDk, 0, -0.06, 0);
+      k.at([0.05, 0.42, 0], [0, 0, 12], () => {
+        k.box(0.13, 0.72, 1.24, P.paleM, 0, -0.34, 0, { b: 0.04 });
+        k.box(0.02, 0.54, 1.04, P.array, 0.075, -0.25, 0, { flat: true });
+        k.box(0.15, 0.09, 1.26, P.team, 0, 0.3, 0, { flat: true });
+        if (k.hi) for (let i = -3; i <= 3; i++) k.box(0.05, 0.6, 0.03, P.supDk, -0.09, -0.28, i * 0.16, { flat: true });
+      });
+    });
+    // turntable with two packs of missile canisters
+    k.part('turret', [-1.35, 1.08, 0], {}, () => {
+      k.cyl(0.8, 0.18, P.gun, 0, 0, 0, { seg: 20 });
+      k.box(1.1, 0.42, 0.62, P.camo, -0.05, 0.16, 0, { b: 0.05 });
+      if (k.hi) { k.box(0.34, 0.24, 0.3, P.camoDk, 0.55, 0.36, 0, { b: 0.03 }); k.box(0.02, 0.15, 0.18, P.amberGlass, 0.73, 0.4, 0, { flat: true }); }
+      k.mir(() => k.prism([[-0.6, 0], [0.45, 0], [0.05, 0.86], [-0.45, 0.86]], 0.13, P.camoDk, { at: [0, 0.14, 0.36] }));
+      k.part('gun', [-0.2, 0.86, 0], { rest: 0.5, el: 0.6, elMax: 1.2 }, () => {
+        const m = [], n = t >= 3 ? 3 : 2, L = 2.7, w = 0.34, h = 0.4, H = n * h;
+        k.cyl(0.13, 1.3, P.steel, 0, 0, 0, { axis: 'z', seg: 10 });
+        k.mir((s) => {
+          for (let i = 0; i < n; i++) for (let j = 0; j < 2; j++) {
+            const y = (i - (n - 1) / 2) * h, z = 0.5 + j * (w + 0.03);
+            k.box(L, h - 0.04, w, P.camo, 0.42, y - h / 2 + 0.02, z, { b: 0.04 });
+            k.box(0.05, h - 0.1, w - 0.06, P.tail0, 0.42 + L / 2 + 0.01, y - h / 2 + 0.05, z, { b: 0.02 });
+            if (k.hi) { k.cyl(0.09, 0.02, P.whiteP, 0.42 + L / 2 + 0.05, y, z, { axis: 'x', seg: 10, flat: true }); k.cyl(0.11, 0.05, P.black, 0.42 - L / 2 - 0.01, y, z, { axis: 'x', seg: 10, flat: true }); }
+            m.push(['gun', 0.42 + L / 2 + 0.2, y, z * s]);
+          }
+          for (const x of [-0.6, 0.35, 1.3]) k.box(0.1, H + 0.07, 0.78, P.camoDk, x, -H / 2 - 0.035, 0.685, { b: 0.02 });
+          k.box(0.6, 0.03, 0.74, P.team, 0.84, H / 2, 0.685, { flat: true });
+          k.box(0.6, H * 0.5, 0.03, P.team, 0.84, -H * 0.25, 1.06, { flat: true });
+          k.pipe([[0.9, -H / 2, 0.45], [0.5, -H / 2 - 0.42, 0.4]], 0.06, P.steel);
+        });
+        // both sides take turns
+        const half = m.length / 2;
+        k.muzzle('sam', m.map((_, i) => m[(i >> 1) + (i % 2) * half]));
+      });
+    });
+  },
+
   apc(k) {
     const t = k.tier;
     truckWheels(k, [-1.72, -0.62, 0.62, 1.68], 1.05, 0.47, 0.36);

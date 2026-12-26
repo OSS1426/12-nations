@@ -10,17 +10,18 @@ import { drawFlag } from '../flags.js';
 import { icon, esc } from './icons.js';
 import { api, canStartLobby, isInviteCode } from '../net/api.js';
 import { rivalKey, readSave } from '../game/save.js';
-import { listSlots, loadSlot, deleteSlot, savedAgo, listMatches, loadMatch, endMatch } from '../game/slots.js';
+import { SLOTS, listSlots, loadSlot, deleteSlot, savedAgo, listMatches, loadMatch, endMatch } from '../game/slots.js';
 import { LANGS, currentLang, setLang } from '../i18n.js';
 import { fetchBoard, BOARD_SIZE } from '../game/scores.js';
 import { gfxPicker } from './graphics.js';
+import { CONFIG } from '../config.js';
 import { GuideView } from './guide.js';
 
 const STEPS = ['power', 'game', 'nation'];
 const STEP_NAMES = { power: 'Power mode', game: 'Game mode', nation: 'Nation' };
 const BACK = {
   signin: 'title', register: 'title', forgot: 'signin', code: 'signin', newpass: 'signin', profile: 'title',
-  power: 'title', game: 'power', nation: 'game', rivals: 'game', load: 'title', closed: 'title', graphics: 'title', guide: 'title',
+  power: 'title', game: 'power', nation: 'game', rivals: 'game', load: 'title', closed: 'title', graphics: 'title', guide: 'title', feedback: 'title',
 };
 const POLL_MS = 4000;
 
@@ -54,7 +55,7 @@ export class Menus {
     delete s.slots;
     delete s.matches;
     delete s.exitAsk;
-    if (!api.online() && ['signin', 'register', 'forgot', 'profile', 'lobby'].includes(s.screen)) s.screen = 'title';
+    if (!api.online() && ['signin', 'register', 'forgot', 'profile', 'lobby', 'feedback'].includes(s.screen)) s.screen = 'title';
     // with the game server, battles need an account
     if (api.online() && !api.signedIn() && ['power', 'game', 'nation', 'rivals', 'load'].includes(s.screen)) s.screen = 'title';
 
@@ -139,6 +140,11 @@ export class Menus {
         this.task(el, () => deleteSlot(+d.v), () => { s.slots = null; this.render(); });
         return;
       }
+      case 'feedback':
+        s.screen = 'feedback';
+        if (!api.signedIn()) { s.after = 'feedback'; s.screen = 'signin'; this.notice = { text: 'Sign in to send feedback, so the developer can answer you.' }; }
+        break;
+      case 'fb-kind': s.fb = { ...s.fb, kind: d.v, text: this.root.querySelector('[data-form=feedback] textarea')?.value ?? s.fb?.text }; break;
       case 'exit': s.exitAsk = true; break;
       case 'exit-no': s.exitAsk = false; break;
       case 'exit-yes': s.exitAsk = false; this.render(); this.onExit?.(); return;
@@ -206,6 +212,9 @@ export class Menus {
       case 'create-lobby': this.task(el, () => api.createLobby(s.players, s.power || 'equal'), (lobby) => this.openLobby(lobby)); return;
       case 'lobby-nation': this.task(el, () => api.pickNation(s.lobby.code, d.v), (lobby) => this.showLobby(lobby)); return;
       case 'approve': this.task(el, () => api.setApproval(s.lobby.code, d.v === '1'), (lobby) => this.showLobby(lobby)); return;
+      case 'ai-on': this.task(el, () => api.setAi(s.lobby.code, { on: true, level: s.aiLevel || 'normal' }), (lobby) => this.showLobby(lobby)); return;
+      case 'ai-off': this.task(el, () => api.setAi(s.lobby.code, { on: false, seat: +d.v }), (lobby) => this.showLobby(lobby)); return;
+      case 'ai-level': s.aiLevel = d.l; this.task(el, () => api.setAi(s.lobby.code, { seat: +d.v, level: d.l }), (lobby) => this.showLobby(lobby)); return;
       case 'start-lobby': this.task(el, () => api.startLobby(s.lobby.code), (lobby) => this.showLobby(lobby)); return;
       case 'copy-code': this.copyCode(el); return;
       default: return;
@@ -238,6 +247,7 @@ export class Menus {
     const msg = form.querySelector('.msg');
     const fail = (text) => { if (msg) { msg.className = 'msg'; msg.textContent = text; } };
     if ((kind === 'register' || kind === 'newpass') && f.password !== f.confirm) return fail("The two passwords don't match.");
+    if (kind === 'feedback' && f.text.trim().length < 3) return fail('Write your message first.');
     if (kind === 'join' && !isInviteCode(f.code)) return fail('Invitation codes are 6 letters and numbers.');
     if (msg) msg.textContent = '';
     btn.disabled = true;
@@ -285,6 +295,13 @@ export class Menus {
         case 'profile':
           await api.updateProfile(f.nickname);
           this.notice = { text: 'Nickname saved.', kind: 'ok' };
+          break;
+        case 'feedback':
+          s.fb = { ...s.fb, text: f.text };
+          await api.sendFeedback({ kind: s.fb.kind || 'idea', text: f.text, version: CONFIG.version, device: `${navigator.userAgent} · ${innerWidth} × ${innerHeight} · ${currentLang()}` });
+          s.fb = null;
+          s.screen = 'title';
+          this.notice = { text: 'Thank you! Your message is on its way to the developer.', kind: 'ok' };
           break;
         case 'join': {
           const lobby = await api.joinLobby(f.code.trim().toUpperCase());
@@ -360,6 +377,7 @@ export class Menus {
       language: () => this.language(),
       graphics: () => this.graphics(),
       closed: () => this.closed(),
+      feedback: () => this.feedback(),
       signin: () => this.signin(),
       register: () => this.register(),
       forgot: () => this.forgot(),
@@ -430,6 +448,7 @@ export class Menus {
           <button class="btn big" data-go="tutorial">${icon('book')}<span>TUTORIAL</span></button>
           ${account}
           <button class="btn big" data-go="intro">${icon('film')}<span>WATCH INTRO</span></button>
+          ${online ? `<button class="btn big" data-go="feedback">${icon('idea')}<span>SEND FEEDBACK</span></button>` : ''}
           <button class="btn big exit" data-go="exit">${icon('exit')}<span>EXIT</span></button>
         </nav>
         <div class="row center extras">
@@ -457,6 +476,25 @@ export class Menus {
     </div></div>`;
   }
 
+  // Ideas and problems for the developer: the Feedback tab of the Sheet, and an email.
+  feedback() {
+    const fb = this.state.fb || {}, kind = fb.kind || 'idea';
+    const seg = (v, label, ic) => `<button type="button" class="${kind === v ? 'on' : ''}" data-go="fb-kind" data-v="${v}" aria-pressed="${kind === v}">${icon(ic)} ${label}</button>`;
+    return `<div class="auth">
+      ${this.backBar('Send feedback')}
+      <h2>${icon('idea')} Send feedback</h2>
+      ${this.noticeHtml()}
+      <form class="form" data-form="feedback" novalidate>
+        <p class="note">Tell the developer about a new idea or something that needs fixing.</p>
+        <div class="seg wide" role="group" aria-label="Kind of message">${seg('idea', 'New idea', 'idea')}${seg('issue', 'Something is wrong', 'alert')}</div>
+        <label>Your message<textarea name="text" rows="6" maxlength="2000" dir="auto" required placeholder="${kind === 'idea' ? 'What would make the game better?' : 'What happened, and what were you doing?'}">${esc(fb.text || '')}</textarea></label>
+        <p class="msg" role="alert"></p>
+        <button class="btn primary" type="submit">Send</button>
+      </form>
+      <p class="note">Your name, your email, the game version and your device type are sent with it, so the developer can answer you by email.</p>
+    </div>`;
+  }
+
   // After EXIT, when the browser keeps the page open.
   closed() {
     return `<div class="title closed">
@@ -466,7 +504,7 @@ export class Menus {
     </div>`;
   }
 
-  // LOAD GAME: the autosave on this device and the 3 save slots.
+  // LOAD GAME: the autosave on this device and the save slots.
   loadGame() {
     const s = this.state;
     const sv = this.saved;
@@ -501,7 +539,7 @@ export class Menus {
       ${auto ? `<ul class="slots">${auto}</ul>` : ''}
       ${list}
       ${s.slotsErr ? `<p class="msg">${esc(s.slotsErr)}</p>` : ''}
-      <p class="note">${where} Save from the battle menu (☰ > Save game). Up to 3 saved battles, plus an auto save every 5 minutes.</p>
+      <p class="note">${where} Save from the battle menu (☰ > Save game). Up to ${SLOTS} saved battles, plus an auto save every 5 minutes.</p>
       <p class="screen-msg msg" role="status"></p>
     </div>`;
   }
@@ -547,7 +585,7 @@ export class Menus {
     const s = this.state;
     this.stopPolling();
     s.screen = 'loading';
-    s.rivalsPlayers = L.players.map((p) => ({ nationId: p.nationId, nickname: p.nickname, you: p.you }));
+    s.rivalsPlayers = L.players.map((p) => ({ nationId: p.nationId, nickname: p.ai ? 'Computer' : p.nickname, you: p.you }));
     this.render();
     // the host's browser runs the battle: pick up the newest save of this match
     let restore = null;
@@ -573,7 +611,7 @@ export class Menus {
     }
     setTimeout(() => this.onStart({
       kind: 'rivals', power: L.powerMode, seed: L.seed, restore,
-      rivals: { code: L.code, seat: L.seat, token: L.matchToken, players: L.players.map((p) => ({ nickname: p.nickname, nationId: p.nationId, seat: p.seat })) },
+      rivals: { code: L.code, seat: L.seat, token: L.matchToken, players: L.players.map((p) => ({ nickname: p.nickname, nationId: p.nationId, seat: p.seat, ai: p.ai || '' })) },
     }), 80);
   }
 
@@ -849,6 +887,7 @@ export class Menus {
     <ul class="rules">
       <li>2 to 12 players. Last nation standing wins.</li>
       <li>The host may start before everyone has joined only if every player who has joined approves. Never with fewer than 2.</li>
+      <li>In the lobby the host can tick AI beside any free seat: the computer plays it with a random nation.</li>
       <li>Any player can surrender, after confirming.</li>
     </ul>
     <section class="board" data-board="rivals">${this.board('rivals')}</section>`;
@@ -993,18 +1032,27 @@ export class Menus {
     if (!L) return this.rivals();
     const joined = L.players.length;
     const me = L.players.find((p) => p.you) || {};
-    const taken = new Map(L.players.filter((p) => p.nationId && !p.you).map((p) => [p.nationId, p.nickname]));
+    const taken = new Map(L.players.filter((p) => p.nationId && !p.you && !p.ai).map((p) => [p.nationId, p.nickname]));
+    const setup = L.isHost && L.status === 'open'; // the host may give seats to the computer
+    const tick = (on, act, seat) => `<button class="tick ${on ? 'on' : ''}" role="checkbox" aria-checked="${on}" data-go="${act}" data-v="${seat ?? ''}" title="${on ? 'Take this seat back from the computer' : 'Give this seat to the computer'}"><i>${on ? icon('check') : ''}</i><span>AI</span></button>`;
     const text = this.inviteText(L.code);
     const players = L.players.map((p) => {
       const n = p.nationId ? NATION_BY_ID[p.nationId] : null;
+      if (p.ai) {
+        return `<li class="ai">
+        ${n ? `<img class="flag" alt="" src="${drawFlag(n, 72).url}">` : '<span class="flag empty"></span>'}
+        <div><b>${icon('robot')} Computer</b><small>${n ? esc(n.name) : ''}</small></div>
+        ${setup ? `<div class="seg" role="group" aria-label="Difficulty">${Object.entries(LEVEL_NAMES).map(([l, name]) => `<button class="${p.ai === l ? 'on' : ''}" data-go="ai-level" data-v="${p.seat}" data-l="${l}" aria-pressed="${p.ai === l}">${name}</button>`).join('')}</div>${tick(true, 'ai-off', p.seat)}` : `<span class="state ok">${LEVEL_NAMES[p.ai] || ''}</span>`}
+      </li>`;
+      }
       const status = p.host ? 'Host' : p.approvedStart ? `${icon('check')} Approves early start` : 'Waiting';
       return `<li class="${p.you ? 'you' : ''}">
         ${n ? `<img class="flag" alt="" src="${drawFlag(n, 72).url}">` : '<span class="flag empty"></span>'}
-        <div><b>${esc(p.nickname)}${p.you ? ' (you)' : ''}</b><small>${n ? esc(n.name) : 'No nation yet'}</small></div>
+        <div><b><span translate="no">${esc(p.nickname)}</span>${p.you ? ' <span>(you)</span>' : ''}</b><small>${n ? esc(n.name) : 'No nation yet'}</small></div>
         <span class="state ${p.approvedStart ? 'ok' : ''}">${status}</span>
       </li>`;
     }).join('');
-    const open = Array.from({ length: Math.max(0, L.expectedPlayers - joined) }, () => '<li class="open"><span class="flag empty"></span><div><small>Open seat</small></div></li>').join('');
+    const open = Array.from({ length: Math.max(0, L.expectedPlayers - joined) }, () => `<li class="open"><span class="flag empty"></span><div><small>Open seat</small></div>${setup ? tick(false, 'ai-on') : ''}</li>`).join('');
 
     let actions = '';
     if (L.status === 'started') {
@@ -1016,7 +1064,7 @@ export class Menus {
       actions = `<p class="msg">The host closed this lobby.</p><div class="row"><button class="btn" data-go="back">Back to Rivals</button></div>`;
     } else if (L.isHost) {
       const early = joined < L.expectedPlayers;
-      const hint = joined < 2 ? 'Waiting for at least one more player.'
+      const hint = joined < 2 ? 'Waiting for at least one more player. Tick AI beside a seat to let the computer play it.'
         : !early ? 'Everyone is here.'
         : canStartLobby(L) ? 'Everyone who joined approves an early start.'
         : 'Fewer players than declared, so every player who joined must approve an early start.';
@@ -1038,11 +1086,11 @@ export class Menus {
       }).join('')}</div>` : '';
 
     return `<div class="crumbs"><button class="ibtn" data-go="back" aria-label="Leave lobby">${icon('back')}</button><span class="on">Rivals lobby</span></div>
-    <h2>Lobby ${esc(L.code)} <small>${L.powerMode === 'real' ? 'Real Mode' : 'Equal Mode'} · ${joined} of ${L.expectedPlayers} players joined</small></h2>
+    <h2><span>Lobby</span> <span translate="no">${esc(L.code)}</span> <small>${L.powerMode === 'real' ? 'Real Mode' : 'Equal Mode'} · ${joined} of ${L.expectedPlayers} players joined</small></h2>
     <div class="lobby">
       <div class="invite">
         <small>Invitation code</small>
-        <b class="bigcode">${esc(L.code)}</b>
+        <b class="bigcode" translate="no">${esc(L.code)}</b>
         <div class="row">
           <button class="btn" data-go="copy-code">${icon('copy')} Copy</button>
           <a class="btn" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">${icon('chat')} WhatsApp</a>

@@ -961,3 +961,67 @@ button.who.kind > .ico { width: 26px; height: 26px; flex: none; color: #4dd4ff; 
 html:not([lang="en"]) .rail button { padding: 3px 1px; gap: 1px; align-content: center; }
 html:not([lang="en"]) .rail button svg { width: 18px; height: 18px; }
 html:not([lang="en"]) .rail button span { font-size: 10px; line-height: 1.1; text-align: center; }
+
+/* ---- build 12: computer players in the lobby, voice chat, feedback */
+.tick { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.tick i { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; border: 2px solid var(--steel); background: rgba(0, 0, 0, 0.35); }
+.tick.on i { background: #2fbf8f; border-color: #63e6be; color: #06231a; }
+.tick.on { border-color: rgba(99, 230, 190, 0.6); }
+.tick .ico { width: 16px; height: 16px; stroke-width: 3; }
+.seats b .ico { width: 18px; height: 18px; vertical-align: -3px; color: #63e6be; }
+.seats li.open:has(.tick) { opacity: 1; }
+.seats li.ai { border-color: rgba(99, 230, 190, 0.5); }
+.seats li .seg { grid-column: 2 / -1; grid-row: 2; width: max-content; max-width: 100%; }
+.seats li .tick { grid-column: 3; grid-row: 1; }
+.seats li.ai, .seats li.open { grid-template-columns: 54px minmax(0, 1fr) auto; }
+.form textarea { font: 16px/1.45 Inter, system-ui, sans-serif; width: 100%; min-height: 130px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: rgba(0, 0, 0, 0.35); color: var(--ink); color-scheme: dark; resize: vertical; -webkit-user-select: text; user-select: text; }
+@media (max-height: 480px) { .form textarea { min-height: 78px; height: 78px; } }
+.form textarea:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(77, 171, 247, 0.25); }
+.form .seg.wide { display: flex; }
+.form .seg.wide button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 42px; }
+.form .seg.wide .ico { width: 17px; height: 17px; }
+.auth h2 .ico { width: 26px; height: 26px; vertical-align: -4px; }
+
+.micbtn { flex: none; display: grid; place-items: center; align-content: center; gap: 0; width: 60px; height: 60px; border-radius: 50%; border: 3px solid; color: #fff; padding: 0; cursor: pointer; }
+.micbtn .ico { width: 26px; height: 26px; stroke-width: 2.2; }
+.micbtn i { font: 800 11px/1 var(--title); letter-spacing: 0.06em; }
+.micbtn.on { background: #0b9e35; border-color: #3dff7c; box-shadow: 0 0 16px rgba(40, 255, 110, 0.6); }
+.micbtn.off { background: #d3140c; border-color: #ff7a70; }
+.micbtn:disabled { opacity: 0.45; box-shadow: none; }
+.rail button.mic.on { background: #0b9e35; border-color: #3dff7c; color: #fff; box-shadow: 0 0 12px rgba(40, 255, 110, 0.65); }
+.rail button.mic.on span { color: #fff; }
+.rail button.mic.off > .ico { color: #ff2d20; stroke-width: 2.4; }
+.rail button.mic.off.in { background: #b9120b; border-color: #ff7a70; }
+.rail button.mic.off.in > .ico, .rail button.mic.off.in span { color: #fff; }
+.rail button.mic .badge { background: #0b9e35; }
+.voice { display: grid; gap: 10px; }
+.voice[hidden], .talk.speak .note:not(.voice .note), .talk.speak .talk-list, .talk.speak .talk-quick, .talk.speak .talk-say { display: none; }
+.voice h4 { margin: 4px 0 -6px; font: 700 17px var(--title); }
+.voice .chips { margin: 0; }
+.talk .voice .note { order: 0; }
+.talk-tabs button { flex: 1 1 auto; padding-inline: 8px; font-size: 13px; white-space: nowrap; }
+.voice .flag.sm { flex: none; }
+.vroom { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; padding: 10px 12px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line); }
+.vroom > div { flex: 1 1 104px; min-width: 0; }
+.vroom b { display: block; }
+.vroom small { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.35; }
+.vroom > .ico { width: 26px; height: 26px; color: var(--good); }
+.vroom .btn { min-height: 40px; padding: 7px 10px; }
+.vroom.call { border-color: #3dff7c; }
+.vroom.call.loud { box-shadow: 0 0 0 3px rgba(61, 255, 124, 0.45); }
+.btn.pick { background: #0b9e35; border-color: #3dff7c; color: #fff; }
+.btn.hang { background: #d3140c; border-color: #ff7a70; color: #fff; }
+.btn.pick, .btn.hang { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.btn.pick .ico, .btn.hang .ico { width: 17px; height: 17px; flex: none; }
+.chip.live > .ico { color: #2ee66b; }
+.chip.mute > .ico { color: #ff5a4f; }
+.chip.loud { border-color: #3dff7c; box-shadow: 0 0 0 2px rgba(61, 255, 124, 0.45); }
+.chip.dial > .ico { color: #2ee66b; }
+.chip.dial:disabled { opacity: 0.45; }
+.vfolk small { color: var(--muted); }
+.callbar { border-color: #3dff7c; box-shadow: 0 0 18px rgba(61, 255, 124, 0.4); flex-wrap: wrap; }
+.callbar > span { flex: 1 1 150px; }
+.speakers { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; pointer-events: none; }
+.speakers[hidden] { display: none; }
+.speakers span { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 6px; border-radius: 20px; background: rgba(8, 60, 26, 0.88); border: 1px solid #3dff7c; font-size: 13px; }
+.speakers .ico { width: 15px; height: 15px; color: #2ee66b; }

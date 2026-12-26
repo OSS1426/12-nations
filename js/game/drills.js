@@ -417,7 +417,7 @@ export class Drill extends Tutorial {
 
   _hack(ab) {
     return { title: 'Hack a rival', text: 'Press <b>Hack</b> and answer the question about your rival. A right answer cuts their power and blinds their air defence for a minute: the moment to attack.', glow: '[data-ab="hack"]',
-      start: () => { const e = this.hero(); if (e) { this.pick(e); const a = this.m.abilityFor(e, ab.id); if (a) a.cd = 0; } }, check: () => !!this.hero() && this.m.abilityFor(this.hero(), 'hack')?.cd > 0 && !this.local.hack };
+      start: () => { const e = this.hero(); this.local.hackAt = 0; this.local.treasury = Math.max(this.local.treasury, ab.cost.treasury || 0); if (e) { this.pick(e); const a = this.m.abilityFor(e, ab.id); if (a) a.cd = 0; } }, check: () => !!this.hero() && this.m.abilityFor(this.hero(), 'hack')?.cd > 0 && !this.local.hack };
   }
 
   _nation() {

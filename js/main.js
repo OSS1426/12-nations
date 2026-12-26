@@ -27,6 +27,8 @@ import { HostSync, ClientSync } from './net/sync.js';
 import { Chat } from './net/chat.js';
 import { NATIONS, nationProfile } from './data/nations.js';
 import { api } from './net/api.js';
+import { Diary } from './net/diary.js';
+import { Voice } from './net/voice.js';
 import { saveKey, rivalKey, readSave, writeSave, clearSave, serialize } from './game/save.js';
 import { listSlots, saveSlot, autoSave, dropAutoSave, saveMatch, endMatch as closeMatch } from './game/slots.js';
 import { recordWin } from './game/scores.js';
@@ -105,7 +107,7 @@ function idleCheck(atBoot = false) {
   const last = atBoot ? stored || Date.now() : Math.max(lastActive, stored);
   if (!api.signedIn() || Date.now() - last <= IDLE_LIMIT) return false;
   const notice = 'You were signed out after 2 hours without activity.';
-  api.logout().then(() => {
+  api.logout('idle').then(() => {
     if (app.menus) { app.menus.dispose(); app.menus = null; showMenu({ screen: 'title', notice }); }
   });
   return notice;
@@ -114,6 +116,7 @@ setInterval(idleCheck, 60000);
 
 const app = { menus: null, preview: null, match: null, rig: null, ctrl: null, hud: null, planner: null, ais: [], last: null, link: null, sync: null, tutorial: null, intro: null };
 window.__game = app; // handy for debugging from the console
+const diary = new Diary({ busy: () => !!app.match && !app.match.over && !app.match.paused, active: () => lastActive });
 app.three = { renderer, scene, camera, look, picture };
 
 // The battle HUD is laid out for a 1180 x 700 screen and scaled to fit the
@@ -155,7 +158,7 @@ function savedGame() { return readSave(currentKey()); }
 function canSave() { const m = app.match; return !!(m && m.role === 'solo' && !m.tutorial && !m.over && m.local.alive && app.last?.kind === 'solo'); }
 function currentSave() {
   const o = app.last;
-  return serialize(app.match, { power: o.power, nationId: o.nationId, opponentId: o.opponentId, level: o.level, ais: app.ais.map((a) => ({ index: a.index, state: a.state() })) });
+  return serialize(app.match, { power: o.power, nationId: o.nationId, opponentId: o.opponentId, level: o.level, ais: aiStates() });
 }
 function saveNow() {
   if (canSaveRivals()) return writeSave(rivalKey(app.last.rivals.code), rivalSave());
@@ -165,7 +168,8 @@ function saveNow() {
 // A Rivals match lives in the host's browser: it is kept there, and on the
 // game server so the same group can resume it later or on another device.
 function canSaveRivals() { const m = app.match; return !!(m && m.role === 'host' && !m.over && app.last?.rivals); }
-function rivalSave() { return serialize(app.match, { kind: 'rivals', power: app.last.power, code: app.last.rivals.code }); }
+const aiStates = () => app.ais.map((a) => ({ index: a.index, state: a.state() }));
+function rivalSave() { return serialize(app.match, { kind: 'rivals', power: app.last.power, code: app.last.rivals.code, ais: aiStates() }); }
 async function saveRivalsOnline() {
   if (!canSaveRivals()) return false;
   const code = app.last.rivals.code, save = rivalSave();
@@ -195,7 +199,7 @@ function autosaveTick(dt) {
     if (old) autosave.told = true;
   }).finally(() => { autosave.busy = false; });
 }
-// The 3 save slots (online for signed-in players, so any device can load them).
+// The save slots (online for signed-in players, so any device can load them).
 const slotSaves = {
   list: () => listSlots(),
   save: async (slot) => {
@@ -256,7 +260,7 @@ function startMatch(opts) {
   if (kind === 'rivals') {
     const r = opts.rivals;
     players = [...r.players].sort((a, b) => a.seat - b.seat)
-      .map((p) => ({ nationId: p.nationId, local: p.seat === r.seat, remote: p.seat !== r.seat, name: p.nickname }));
+      .map((p) => ({ nationId: p.nationId, local: p.seat === r.seat, ai: !!p.ai, remote: p.seat !== r.seat && !p.ai, name: p.nickname }));
     localIndex = r.seat;
     role = r.seat === 0 ? 'host' : 'client';
     // carrying on a saved match: the seats and nations are the ones it was saved with
@@ -280,8 +284,9 @@ function startMatch(opts) {
   app.hud = new HUD({ root: uiRoot, overlay, match, ctrl: app.ctrl, rig: app.rig, planner: app.planner, camera, onQuit: quit, onRematch: rematch, onSave: kind === 'solo' ? saveNow : null, onSuspend: role === 'host' ? suspend : null, onEndMatch: role === 'host' ? endForAll : null, saves: kind === 'solo' ? slotSaves : null, onExitYes: leaveSite, sound, tutorial: app.tutorial, picture, stage });
   app.tutorial?.attach(app.hud);
   const aiState = (i) => opts.restore?.ais?.find((a) => a.index === i)?.state || null;
-  // nobody plays the other side in a drill
-  app.ais = match.players.filter((p) => p.ai && !opts.drill).map((p) => new AIController(match, p.index, { passive: kind === 'tutorial', level: opts.level || 'easy', state: aiState(p.index) }));
+  // nobody plays the other side in a drill; in Rivals the host's browser thinks for the computer nations
+  const levelOf = (i) => (kind === 'rivals' ? opts.rivals.players.find((p) => p.seat === i)?.ai || 'normal' : opts.level || 'easy');
+  app.ais = match.players.filter((p) => p.ai && !opts.drill && role !== 'client').map((p) => new AIController(match, p.index, { passive: kind === 'tutorial', level: levelOf(p.index), state: aiState(p.index) }));
   hookEffects(match);
   // the first online copy of a Rivals match follows soon, so it shows up under Saved matches
   Object.assign(autosave, { local: 0, online: kind === 'rivals' ? AUTOSAVE.online - 25 : 0, first: kind === 'rivals', busy: false, told: false });
@@ -296,7 +301,11 @@ function startMatch(opts) {
   sound.setMood('battle');
   // a win goes on the leaderboard: the time it took and the units lost
   if (kind === 'solo' || kind === 'rivals') {
+    const id = kind === 'rivals' ? opts.rivals.code : `${opts.seed}:${opts.nationId}`;
+    if (!opts.restore) diary.started(id);
+    match.addEventListener('defeated', () => diary.ended(id, false, match.time));
     match.addEventListener('end', (e) => {
+      diary.ended(id, e.detail.localWon, match.time);
       if (!e.detail.localWon) return;
       const p = match.local;
       recordWin({ mode: kind, power: opts.power || 'equal', level: kind === 'solo' ? opts.level || 'easy' : '', nationId: p.nation.id, time: match.time, lost: p.stats.unitsLost || 0, code: opts.rivals?.code || '' })
@@ -306,8 +315,7 @@ function startMatch(opts) {
 
   if (kind === 'rivals') {
     const r = opts.rivals;
-    const n = r.players.length;
-    const peers = r.seat === 0 ? Array.from({ length: n - 1 }, (_, i) => i + 1) : [0];
+    const peers = r.seat === 0 ? r.players.filter((p) => p.seat && !p.ai).map((p) => p.seat) : [0];
     app.link = new NetLink({ code: r.code, seat: r.seat, token: r.token, peers });
     app.sync = role === 'host' ? new HostSync(match, app.link) : new ClientSync(match, app.link);
     app.link.addEventListener('gone', (e) => { if (!match.over) match.dispatchEvent(new CustomEvent('net-lost', { detail: { kind: 'ended', reason: e.detail } })); });
@@ -334,7 +342,8 @@ function startMatch(opts) {
     match.addEventListener('map-version', (e) => setTimeout(() => { if (app.match === match) { endMatch({ now: 1 }); startMatch({ ...opts, map: e.detail }); } }, 0));
     app.hud.sync = app.sync;
     app.chat = new Chat({ link: app.link, match });
-    app.hud.setChat(app.chat);
+    app.voice = new Voice({ link: app.link, match });
+    app.hud.setChat(app.chat, app.voice);
     app.link.start();
     setTimeout(() => match.dispatchEvent(new CustomEvent('notify', { detail: {
       text: role === 'host' ? 'You are hosting: the battle runs in this browser, so keep this tab open' : 'Connecting to the host…', kind: 'info' } })), 600);
@@ -382,6 +391,7 @@ function hookSounds(match, ctrl) {
 // bye: what the host tells the other players when it leaves
 function endMatch(bye = { ended: 1 }) {
   const over = app.match?.over;
+  app.voice?.dispose();
   if (app.link) {
     const link = app.link;
     if (app.match?.role === 'host') for (const p of link.peers) link.send(p, 'bye', bye);
@@ -397,7 +407,7 @@ function endMatch(bye = { ended: 1 }) {
   app.sky?.dispose();
   look.mood(null, true);
   sound.weather(0, 0);
-  Object.assign(app, { match: null, sky: null, rig: null, ctrl: null, hud: null, planner: null, ais: [], link: null, sync: null, chat: null, tutorial: null });
+  Object.assign(app, { match: null, sky: null, rig: null, ctrl: null, hud: null, planner: null, ais: [], link: null, sync: null, chat: null, voice: null, tutorial: null });
   try {
     sessionStorage.removeItem('12n-live');
     // a player who leaves a running Rivals match can come back to it
@@ -507,7 +517,7 @@ window.addEventListener('pagehide', () => saveNow());
 // ------------------------------------------------------------------ loop
 function step(dt) {
   const m = app.match;
-  for (const ai of app.ais) ai.update(m.paused ? 0 : dt);
+  for (const ai of app.ais) ai.update(m.paused || m.held ? 0 : dt);
   m.update(dt);
   autosaveTick(dt);
   if (app.sync instanceof HostSync) app.sync.update(dt);

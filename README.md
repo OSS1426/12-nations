@@ -4,7 +4,7 @@ A 3D, mobile-friendly, real-time geopolitical strategy game for the browser, bui
 
 Developer: **Omar Sharkia**.
 
-This is **build 11**: Solo Mode against the computer (Easy, Normal or Hard) for signed-in players, a Tutorial, accounts and lobbies on Google Sheets, and live Rivals battles for 2 to 12 players. Leaderboards under Solo and Rivals show the fastest wins and the fewest units lost (top 12, the 12 nations, and the rivals you have played). Rivals have a chat that translates every message into the language of the reader, and alliances with a secret chat. The Tutorial has lessons, a drill for every unit and building, and a field guide. Every battle has its own randomly drawn land, from island chains to one shared continent without a sea, with seasons, weather, terrain that breaks under missiles, tsunamis, and one super weapon per nation. The interface speaks English, Arabic, Hebrew and Thai. Players keep 3 saved battles on the game server, plus an auto save every 5 minutes, and can load them on any device. Rivals matches are saved the same way: the same group can stop and carry on another day. Every unit, building and rocket is a detailed 3D model made by the game itself, with working turrets, silo doors and launch rails, smoke, fire and wrecks. Graphics have four quality levels (Low, Medium, High, Ultra) plus Auto. It has music and sound effects, an opening cinematic (`media/12-nations-intro.mp4` is the same intro as a video), and the back button behaves like an app's: it never leaves the game without asking. See `3d_geopolitical_strategy_game_design_prompt.md` for the full brief.
+This is **build 12**: Solo Mode against the computer (Easy, Normal or Hard) for signed-in players, a Tutorial, accounts and lobbies on Google Sheets, and live Rivals battles for 2 to 12 players, where the host can give any seat to the computer. Leaderboards under Solo and Rivals show the fastest wins and the fewest units lost (top 12, the 12 nations, and the rivals you have played). Rivals have a chat that translates every message into the language of the reader, alliances with a secret chat, and voice: one group room and private calls. The Tutorial has lessons, a drill for every unit and building, and a field guide. Every battle has its own randomly drawn land, from island chains to one shared continent without a sea, with seasons, weather, terrain that breaks under missiles, tsunamis, and one super weapon per nation. The interface speaks English, Arabic, Hebrew and Thai. Players keep 5 saved battles on the game server, plus an auto save every 5 minutes, and can load them on any device. Rivals matches are saved the same way: the same group can stop and carry on another day. Every unit, building and rocket is a detailed 3D model made by the game itself, with working turrets, silo doors and launch rails, smoke, fire and wrecks. Graphics have four quality levels (Low, Medium, High, Ultra) plus Auto. It has music and sound effects, an opening cinematic (`media/12-nations-intro.mp4` is the same intro as a video), and the back button behaves like an app's: it never leaves the game without asking. See `3d_geopolitical_strategy_game_design_prompt.md` for the full brief.
 
 It runs in Chrome, Edge, Firefox, Safari (Mac, iPhone and iPad) and Samsung Internet. On iPhone, Safari has no full screen for web pages: add the game to the Home Screen (Share > Add to Home Screen) and it opens full screen.
 
@@ -35,7 +35,7 @@ Without a server the game runs offline: players are guests and only Solo works. 
 3. **Deploy > New deployment > Web app**, with **Execute as: Me** and **Who has access: Anyone**.
 4. Paste the Web app URL (ending in `/exec`) into `apiUrl` in `js/config.js`.
 
-After changing the script, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same. The script last changed in **build 9** (chat with translation, and the language chosen at sign-up); builds 10 and 11 use the same one. If yours is older, paste the new file over the old one and publish a new version this way. Existing tabs are kept; a missing column or tab is added by itself.
+After changing the script, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same. The script last changed in **build 12** (computer players, the `log` and `Feedback` tabs, 5 saved battles). If yours is older, paste the new file over the old one, run `setup` once and publish a new version this way. Existing tabs are kept; a missing column or tab is added by itself.
 
 What the server does:
 
@@ -43,7 +43,9 @@ What the server does:
 - Passwords are stored only as salted, peppered, iterated HMAC-SHA256 hashes. Nobody can read them, including the Sheet's owner.
 - Three wrong passwords in a row lock the account and email a 6-digit code (valid 15 minutes, 5 tries). The code opens a one-time page to set a new password, which unlocks the account and signs out other devices. "Forgot password?" uses the same code. The brief's "view current password for 15 seconds" option is left out on purpose, because it would need readable passwords.
 - Rivals lobbies: 6-character invitation codes, 2 to 12 players, one nation per player, and the brief's rule that the host can start early only if every joined player approves.
-- Saved battles: 3 slots per player in the Saves tab, compressed, so a battle saved on a phone loads on a computer. The player's language is kept in the Players tab.
+- The `log` tab: one row per player per day (in the Sheet's time zone) with the times they signed in and out, games played, wins, losses, time spent and the best winning time. Time counts while the game is open and used, or a battle runs. A player who only closes the page stays signed in, so no sign-out is noted for them. Tutorial drills are not games.
+- Feedback: **SEND FEEDBACK** on the start menu writes the message into the `Feedback` tab and emails it to the owner of the Sheet (or to `FEEDBACK_EMAIL` at the top of `Code.gs`). Replying to that email answers the player. At most 10 messages per player in 6 hours.
+- Saved battles: 5 slots per player in the Saves tab, compressed, so a battle saved on a phone loads on a computer. The player's language is kept in the Players tab.
 - Leaderboards: each win (Solo or Rivals) is a row in the Scores tab with its time and units lost. A Rivals win counts once per match, and only for a player who was in that match. Boards are cached for a minute; nobody's email or player id is ever sent to other players.
 - Chat in Rivals: messages go through the script, which translates each one into the language of the reader's profile with Google's own translation (LanguageApp) and remembers translations it has already made. The script may ask for permission the first time after the update: run `setup` once and allow it. A secret message is only ever handed to the ally it was written for. Messages are kept for the length of the match only.
 - Limits: a free Google account can translate about 5,000 texts a day; after that messages arrive in their original language. A Gmail account can email 100 recipients a day from scripts, so at most 100 codes a day.
@@ -51,6 +53,8 @@ What the server does:
 ### How live Rivals battles work
 
 - When the host starts a lobby, every player gets a seat and a signed match token. The host's browser runs the battle; the other players send their orders to it and receive what their nation can see several times a second.
+- Computer players think in the host's browser, by the rules of the Solo levels. They are saved with the match, make no alliances, and a match with only computers as opponents does not enter the leaderboards.
+- Voice goes straight from browser to browser (WebRTC audio) and never through the script or the Sheet. Networks that block direct connections, such as some offices and mobile operators, cannot use it; a TURN server can be added as `iceServers` in `js/config.js` to fix that. The microphone needs an `https` page, which GitHub Pages is.
 - Players first talk through a relay in the Apps Script (Google's script cache, no Sheet writes), then switch to a direct browser-to-browser link (WebRTC) when their networks allow it, which is much faster. The battle keeps running on the relay if a direct link isn't possible.
 - The host should keep the battle tab open (a background tab keeps the battle running). If the host drops out, everyone waits for them and the battle goes on from where it was. Other players who drop out can rejoin from the Rivals screen within 6 hours.
 
@@ -91,7 +95,7 @@ Buttons are icons with short labels. Hover (or press and hold on a phone) to rea
 - **Drone boats** (shipyard): like armed drones, at sea.
 - **Capitols:** build up to 3, at least 90 apart. If one falls the government moves to another. When the last one falls you choose to surrender or fight on to your last unit; a builder can raise a new capitol meanwhile.
 - **Demolish:** any building but a capitol. Its rubble stays until a builder clears it, which returns 70% of what it cost.
-- **Hack** (university): answer a question about a rival's forces right now. A correct answer shuts their power plants and blinds their air defence for 1 minute.
+- **Hack** (university, $2,000, once every 15 minutes for the whole nation): answer a question about a rival's forces right now. A correct answer shuts their power plants and blinds their air defence for 1 minute.
 - **Reloads:** each launcher needs 3 minutes for its next ballistic missile, 5 for hypersonic missiles, 10 for a MIRV and 30 for a nuclear missile.
 - **Nuclear submarine:** torpedoes with twice the power of the small submarine's, 2 Tomahawks, 6 ballistic missiles and one nuclear missile.
 - **Population and buildings:** the top bar counts both. Every unit counts as population: soldiers, vehicles, ships and aircraft. The Capitol has homes for 60, each **House** 10 and each **Residential complex** 40, up to 200; at most 70 buildings. Losing homes frustrates people, which lowers stability and slows unit production.
@@ -105,8 +109,10 @@ Buttons are icons with short labels. Hover (or press and hold on a phone) to rea
 - **Meeting a rival:** when you find another player's land, their name appears over it and on the Target Map.
 - **Spectating:** if your nation falls while others fight on, you keep watching with the whole map in view. You can still write to everyone, but not in secret.
 - **Chat (Rivals, left rail):** write in your own language; everyone reads it in the language of their profile and can open the original. There are quick phrases for busy moments.
+- **Voice (Rivals, the microphone on the left rail):** a green microphone means you are heard, a red crossed one means you are not. The first press opens the **Voice** tab of the chat, where one tap joins the group room; after that the button on the rail switches your microphone on and off. **Private voice call** rings another player, who has to accept; during it the group is on hold. The microphone opens only after a tap of yours, and closes when you leave.
+- **Computer players in Rivals:** the host creates the lobby with the number of players, then ticks **AI** beside each open seat the computer should play. It picks a random free nation, and the host sets its level. Clear the tick to open the seat again.
 - **Alliances (Rivals, the handshake on the left rail):** choose a player, then the kind of alliance: *take down one opponent together* (ends by itself when that nation falls), *a team of two* (until one of you breaks it; the last two standing win together), or *pay for protection* with resources or units picked one by one. The other player accepts, sends a counter offer or rejects. One ally at a time, and at least three nations must still be in the battle. Allies share what they see, cannot attack each other, cover each other with air defence and get a **secret chat**. Either side can break an alliance at any time (a paid protector is bound for the first 5 minutes); a truce of 15 seconds follows. Two players who take down an opponent side by side are asked if they want to team up.
-- **Saving:** Solo battles save every 30 seconds on the device and every 5 minutes in your account, when the page is hidden and when you leave; after a refresh the battle continues, and **CONTINUE** on the start menu picks it up. **Save game** in the battle menu keeps up to 3 battles in your account, which **LOAD GAME** opens on any device.
+- **Saving:** Solo battles save every 30 seconds on the device and every 5 minutes in your account, when the page is hidden and when you leave; after a refresh the battle continues, and **CONTINUE** on the start menu picks it up. **Save game** in the battle menu keeps up to 5 battles in your account, which **LOAD GAME** opens on any device.
 - **Rivals saves:** the host's browser saves the match every 15 seconds on the device and every 5 minutes online. If the host refreshes or loses the connection, everyone waits and the battle goes on from where it was. **Save and finish later** in the host's battle menu stops the match for the whole group: it stays under **Saved matches** on the Rivals screen for 30 days and continues when the host presses **RESUME** and the others follow.
 - **Back button:** the phone's back button (or the browser's) steps back like an app: it closes a panel or clears the selection, and in battle asks **Exit the battle?** (keep playing, main menu, or exit the game). On the start menu it asks **Exit 12 Nations?**.
 - **Auto sign-out:** after 2 hours without activity, but never during a battle.
@@ -146,7 +152,7 @@ Texts, radius and timing are in `js/data/supers.js`, the damage in `js/game/supe
 
 ### Solo levels
 
-The computer plays by your rules, prices and limits at every level. What changes is how well it thinks.
+The computer plays by your rules, prices and limits at every level. What changes is how well it thinks. It also earns and hits 8% less than you (`AI_HAND` in `js/game/match.js`), and its aggression builds up: small raids at first, bigger and more frequent attacks later, nuclear missiles and the super weapon last. `calm` and `full` in `js/game/ai.js` set when it wakes up and when it reaches full strength.
 
 | Level | How it plays |
 | --- | --- |
@@ -200,7 +206,7 @@ js/game/diplomacy.js  alliances: offers, payments, truces
 js/data/guide.js      texts of the field guide
 js/game/intro.js      opening cinematic
 js/game/save.js       Solo checkpoints on the device (save, refresh, continue)
-js/game/slots.js      the 3 saved battles in the player's account
+js/game/slots.js      the 5 saved battles in the player's account
 js/i18n.js            interface languages
 js/lang/              Arabic, Hebrew and Thai text
 js/compat.js          small fill-ins for older Safari and Samsung Internet
@@ -209,6 +215,8 @@ js/net/api.js         client for the Apps Script server
 js/net/link.js        Rivals connection: Apps Script relay and direct WebRTC link
 js/net/sync.js        Rivals battle sync between host and players
 js/net/chat.js        Rivals chat
+js/net/voice.js       Rivals voice: the group room and private calls
+js/net/diary.js       time and results of the day for the log tab
 server/Code.gs        the Apps Script server: accounts, lobbies and the battle relay (paste into Apps Script)
 media/                the intro as a video and the app icons
 manifest.json         full-screen landscape web app settings

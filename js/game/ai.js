@@ -16,6 +16,11 @@
 //           several sides together with missile volleys, nuclear weapons; hit
 //           hard, it strikes back at once while it rebuilds
 //
+// At every level it starts calm and turns more aggressive as the battle goes on
+// (`heat`, 0 to 1): first small raids on outlying places with a small army and
+// no missiles, then bigger waves, missiles, and at last everything it has.
+// It also earns and hits a little less than a player's nation (AI_HAND).
+//
 // passive (the Tutorial): it builds and defends but never attacks.
 
 import { UNITS } from '../data/units.js';
@@ -25,21 +30,27 @@ import { MARKET } from '../data/resources.js';
 import { SUPER_COST } from '../data/supers.js';
 import { War } from './ai-war.js';
 
+// calm: seconds until its temper starts to rise; full: when it holds nothing
+// back; army: how much army (in money) it keeps when calm and when furious;
+// nukeHeat, superHeat: how angry it must be for the worst weapons.
 export const LEVELS = {
   easy: {
     rank: 0, think: 1.2, builders: 2, eco: [4, 150, 9], homes: 120, pace: 1.35, capitols: [[2, 900]], counter: 0, queue: 1, sites: 1,
     ops: 1, firstWave: 300, waveGap: 150, waveValue: 5500, kinds: { land: 1, air: 0.7 }, retreat: 0, scouts: [1, 70],
     strikes: ['nuclear', 'mirv', 'ballistic', 'slbm', 'cruise'], nuke: 0.15, nukeTime: 900, fund: 0,
+    calm: 300, full: 2700, army: [8000, 26000], nukeHeat: 0.6, superHeat: 0.75,
   },
   normal: {
     rank: 1, think: 1, builders: 3, eco: [6, 60, 16], homes: 170, pace: 1, capitols: [[2, 480]], counter: 0.6, queue: 2, sites: 2,
     ops: 2, firstWave: 240, waveGap: 100, waveValue: 4500, kinds: { land: 1, air: 0.8, sea: 0.9, landing: 0.7, raid: 0.4 }, retreat: 0.3, scouts: [1, 45],
     strikes: ['nuclear', 'mirv', 'ballistic', 'slbm', 'bm_salvo', 'cruise', 'tomahawk'], nuke: 0.25, nukeTime: 840, fund: 0.15,
+    calm: 240, full: 1800, army: [11000, 50000], nukeHeat: 0.55, superHeat: 0.65,
   },
   hard: {
     rank: 2, think: 0.6, builders: 5, eco: [9, 24, 26], homes: 200, pace: 0.62, capitols: [[2, 270], [3, 540]], counter: 1, queue: 3, sites: 4,
     ops: 4, firstWave: 170, waveGap: 55, waveValue: 3600, kinds: { land: 1, air: 1, sea: 1, landing: 1, raid: 0.8 }, retreat: 0.45, scouts: [2, 28],
     strikes: ['hbomb', 'abomb', 'nuclear', 'hpm', 'mirv', 'bm_salvo', 'ballistic', 'slbm', 'tomahawk', 'cruise'], nuke: 1, nukeTime: 540, fund: 0.3,
+    calm: 170, full: 1080, army: [15000, 160000], nukeHeat: 0.6, superHeat: 0.7,
   },
 };
 
@@ -50,7 +61,7 @@ const ECO = ['farm_water', 'oil_derrick', 'mine'];
 const SHIPS = ['destroyer', 'corvette', 'submarine', 'drone_boat', 'carrier', 'ssbn'];
 // What kind of enemy a unit is, to choose the right answer to it.
 const CLASS = {
-  soldiers: 'inf', apc: 'armor', tank: 'armor', rocket_artillery: 'gun', missile_launcher: 'gun', aa_gun: 'aa',
+  soldiers: 'inf', apc: 'armor', tank: 'armor', rocket_artillery: 'gun', missile_launcher: 'gun', aa_gun: 'aa', sam_launcher: 'aa',
   fighter: 'air', helicopter: 'air', drone: 'air', stealth_bomber: 'air', aewc: 'air', airlifter: 'air', tanker: 'air',
   submarine: 'sub', ssbn: 'sub', destroyer: 'sea', corvette: 'sea', carrier: 'sea', drone_boat: 'sea', landing_ship: 'sea', minesweeper: 'sea', supply_ship: 'sea', gas_ship: 'sea',
 };
@@ -65,7 +76,7 @@ export class AIController {
     this.L = LEVELS[this.level];
     this.p = match.players[index];
     this.index = index;
-    this.t = 0;
+    this.t = this.L.think * ((index * 0.37) % 1); // several computer nations take turns to think
     this.rng = makeRng(`ai:${match.seed}:${index}:${match.time | 0}`);
     this.nextScout = 20;
     this.nextGasScout = 90;
@@ -101,6 +112,16 @@ export class AIController {
     if (!this.p.alive || this.m.over) return;
     this.think(step);
   }
+
+  // How aggressive it is by now, 0 to 1. Who hits it hard makes it angry.
+  get heat() {
+    const { calm, full } = this.L, h = (this.m.time - calm) / (full - calm);
+    return Math.max(0, Math.min(1, h + (this.reeling && h > 0.1 ? 0.15 : 0)));
+  }
+
+  // The army it wants by now: grows with its temper, and never less than what
+  // it has seen of the enemy's.
+  get armyGoal() { const [a, b] = this.L.army; return Math.max(a + (b - a) * this.heat ** 1.3, this.foePower * 1.1); }
 
   enemies() { return this.m.players.filter((q) => q.alive && q !== this.p); }
 
@@ -208,7 +229,8 @@ export class AIController {
     if (cur && m.time < (this.foeT || 0)) return cur;
     this.foeT = m.time + 50;
     const open = foes.filter((q) => m.foes(q.index, this.p.index));
-    if (!open.length || !this.L.rank) return open[0] || foes[0];
+    if (!open.length) return foes[0];
+    if (!this.L.rank) { const q = open.find((x) => x.index === this.foeId) || this.rng.pick(open); this.foeId = q.index; return q; }
     const score = (q) => {
       const near = 1 - Math.min(1, dist(q.home || this.p.home, this.p.home) / (m.world.half() * 2));
       const known = this.known.filter((k) => k.owner === q.index).length, close = [...this.seen.values()].filter((s) => s.o === q.index && this._nearest(this.sites, s, 90)).length;
@@ -431,7 +453,7 @@ export class AIController {
     const p = this.p, s = p.profile.stats, L = this.L, time = this.m.time, x = this.foeMix, c = L.counter, land = this.war.byLand;
     const t = time / L.pace, g = land ? 1 : L.rank ? 0.3 : 1, sea = land ? 1 : 1.5, air = land ? 1 : 1.35;
     const w = {
-      soldiers: s.ground * (L.rank === 2 ? 0.22 : 0.5), tank: s.ground, apc: s.ground * (L.rank === 2 ? 0.12 : 0.3), rocket_artillery: s.ground * 0.5, aa_gun: 20,
+      soldiers: s.ground * (L.rank === 2 ? 0.22 : 0.5), tank: s.ground, apc: s.ground * (L.rank === 2 ? 0.12 : 0.3), rocket_artillery: s.ground * 0.5, aa_gun: 16, sam_launcher: t > 260 ? 6 + L.rank * 2 : 0,
       missile_launcher: t > 240 ? s.missile * (0.3 + L.rank * 0.1) : 0,
       corvette: s.naval * 0.5, destroyer: s.naval * (L.rank ? 1.3 : 1), submarine: s.naval * 0.7, carrier: t > 560 ? s.naval * 0.5 : 0, ssbn: L.rank === 2 && t > 900 && this.income > 90 ? s.naval * 0.5 : 0, drone_boat: 8 + s.naval * 0.1,
       fighter: s.air, helicopter: s.air * 0.6, drone: L.rank ? 9 * (this.war.skill.raid ?? 1) : 14, stealth_bomber: t > (L.rank === 2 ? 420 : 460) ? s.air * (0.25 + L.rank * 0.12) : 0,
@@ -441,7 +463,7 @@ export class AIController {
     for (const k of ['fighter', 'helicopter', 'stealth_bomber']) w[k] *= air;
     if (c) {
       // the right answer to what the enemy fields
-      w.aa_gun += x.air * 110 * c; w.fighter += x.air * 90 * c;
+      w.aa_gun += x.air * 75 * c; w.sam_launcher += x.air * 60 * c; w.fighter += x.air * 90 * c;
       w.helicopter += x.armor * 90 * c; w.tank += (x.inf + x.gun) * 50 * c * g; w.rocket_artillery += (x.inf + x.aa) * 60 * c * g;
       if (this.m.world.hasSea) { w.submarine += x.sea * 110 * c; w.destroyer += (x.sub + x.sea * 0.5) * 100 * c; w.corvette += x.sub * 60 * c; }
       if (x.aa + (this.known.filter((k) => k.defId === 'sam_site').length * 0.08) > 0.3) { w.fighter *= 0.6; w.helicopter *= 0.6; w.missile_launcher *= 1.5; w.rocket_artillery *= 1.2; }
@@ -482,7 +504,7 @@ export class AIController {
       for (const b of this.sites) if (b.constructed && b.def.produces && b.defId !== 'capitol' && !b.queue.length && S.treasury > 1600) { const o = b.def.produces.filter((u) => ['soldiers', 'aa_gun', 'tank'].includes(u)); if (o.length && m.queueUnit(b.id, this.rng.pick(o)).ok) return; }
       return;
     }
-    const w = this._weights(), support = this._support();
+    const w = this._weights(), support = this._support(), full = !danger && this.power > this.armyGoal;
     const have = {}; let all = 1;
     for (const e of this.army) { const v = valueOf(e); have[e.defId] = (have[e.defId] || 0) + v; all += v; }
     for (const b of this.sites) for (const q of b.queue || []) if (q.defId) { const v = price(UNITS[q.defId].cost); have[q.defId] = (have[q.defId] || 0) + v; all += v; }
@@ -494,6 +516,7 @@ export class AIController {
       const opts = b.def.produces.filter((u) => u !== 'builder');
       let pick = opts.find((u) => support.includes(u) && !m.unitLimit(b, u));
       if (pick) support.splice(support.indexOf(pick), 1);
+      else if (full) continue; // army enough for now
       else {
         // the kind we are furthest behind on
         const gap = (u) => (w[u] || 0) / total - (have[u] || 0) / all;

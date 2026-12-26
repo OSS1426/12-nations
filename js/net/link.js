@@ -9,8 +9,17 @@
 import { api } from './api.js';
 import { CONFIG } from '../config.js';
 
-const ICE = CONFIG.iceServers || [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+export const ICE = CONFIG.iceServers || [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
 const CHUNK = 48000;
+
+// Waits until the browser knows its own addresses (they travel inside the offer or answer).
+export async function gather(pc) {
+  if (pc.iceGatheringState === 'complete') return;
+  await new Promise((resolve) => {
+    pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') resolve(); });
+    setTimeout(resolve, 3500);
+  });
+}
 
 export class NetLink extends EventTarget {
   // peers: seat numbers this player talks to (host: every client; client: [0])
@@ -187,15 +196,6 @@ export class NetLink extends EventTarget {
     }
   }
 
-  async _gather(pc) {
-    if (pc.iceGatheringState === 'complete') return;
-    await new Promise((resolve) => {
-      const done = () => { if (pc.iceGatheringState === 'complete') resolve(); };
-      pc.addEventListener('icegatheringstatechange', done);
-      setTimeout(resolve, 3500);
-    });
-  }
-
   async _offer(to) {
     try {
       const old = this.direct.get(to);
@@ -206,7 +206,7 @@ export class NetLink extends EventTarget {
       this.direct.set(to, d);
       this._wire(to, d, d.pc.createDataChannel('game', { ordered: true }));
       await d.pc.setLocalDescription(await d.pc.createOffer());
-      await this._gather(d.pc);
+      await gather(d.pc);
       this.send(to, 'rtc-offer', { oid: d.oid, sdp: d.pc.localDescription.sdp }, false, true);
     } catch { /* stay on the relay */ }
   }
@@ -222,7 +222,7 @@ export class NetLink extends EventTarget {
       d.pc.ondatachannel = (ev) => this._wire(from, d, ev.channel);
       await d.pc.setRemoteDescription({ type: 'offer', sdp });
       await d.pc.setLocalDescription(await d.pc.createAnswer());
-      await this._gather(d.pc);
+      await gather(d.pc);
       this.send(from, 'rtc-answer', { oid, sdp: d.pc.localDescription.sdp }, false, true);
     } catch { /* stay on the relay */ }
   }

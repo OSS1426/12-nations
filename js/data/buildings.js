@@ -113,7 +113,7 @@ export const BUILDINGS = {
     name: 'War factory', cat: 'Military', radius: 7, hp: 1800, armor: 0.35, vision: 30,
     role: 'Builds armour, artillery, air defence and missile launchers.',
     cost: { treasury: 1400, minerals: 320 }, build: 28, power: -14,
-    produces: ['tank', 'aa_gun', 'apc', 'rocket_artillery', 'repair_medic', 'missile_launcher'],
+    produces: ['tank', 'aa_gun', 'sam_launcher', 'apc', 'rocket_artillery', 'repair_medic', 'missile_launcher'],
   },
   shipyard: {
     name: 'Shipyard', cat: 'Military', radius: 7, hp: 1800, armor: 0.3, vision: 36, coastal: true,
@@ -175,7 +175,7 @@ export const BUILDINGS = {
     cost: { treasury: 1100, minerals: 120 }, build: 20, power: -7,
     upkeep: { treasury: 1.6 }, index: { education: 14 }, research: ['munitions', 'guidance', 'armor'],
     abilities: [
-      { id: 'hack', name: 'Hack', cost: { treasury: 800 }, cooldown: 120, desc: 'Answer a question about a rival correctly to cut their power plants and blind their air defence for 1 minute' },
+      { id: 'hack', name: 'Hack', cost: { treasury: 2000 }, cooldown: 900, desc: 'Answer a question about a rival correctly to cut their power plants and blind their air defence for 1 minute. Once every 15 minutes, however many universities you have' },
     ],
   },
   stadium: {

@@ -79,8 +79,9 @@ export const api = {
     this._save({ ...this.account, player });
     return player;
   },
-  async logout() {
-    try { await this.call('logout'); } catch { /* signing out locally is enough */ }
+  // why: 'idle' when the game does it by itself
+  async logout(why = '') {
+    try { await this.call('logout', { why, ...this.onLogout?.() }); } catch { /* signing out locally is enough */ }
     this._save(null);
   },
 
@@ -91,11 +92,27 @@ export const api = {
   pickNation(code, nationId) { return this.call('pickNation', { code, nationId }).then((d) => d.lobby); },
   setApproval(code, approve) { return this.call('setApproval', { code, approve }).then((d) => d.lobby); },
   startLobby(code) { return this.call('startLobby', { code }).then((d) => d.lobby); },
+  // The host gives an empty seat to the computer ({ on: true, level }), takes it
+  // back ({ on: false, seat }) or changes how well it plays ({ seat, level }).
+  async setAi(code, change) {
+    try { return (await this.call('setAi', { code, ...change })).lobby; } catch (err) {
+      if (err.code === 'bad_request' && /Unknown request/.test(err.message)) throw new ApiError('old_server', 'Computer players need the newest game server script.');
+      throw err;
+    }
+  },
   leaveLobby(code) { return this.call('leaveLobby', { code }); },
 
   // Leaderboards: a win, and the best 12 of a mode
   submitScore(result) { return this.call('submitScore', result); },
   leaderboard(query) { return this.call('leaderboard', query); },
+
+  // An idea or a problem for the developer
+  async sendFeedback(message) {
+    try { return await this.call('sendFeedback', message); } catch (err) {
+      if (err.code === 'bad_request' && /Unknown request/.test(err.message)) throw new ApiError('old_server', 'Feedback needs the newest game server script.');
+      throw err;
+    }
+  },
 };
 
 export function isInviteCode(s) {

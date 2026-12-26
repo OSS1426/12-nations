@@ -38,6 +38,8 @@ export const ALL_STOCKS = [...STOCK_KEYS, 'uranium', 'enriched'];
 const STOCK_NAMES = { treasury: 'Money', water: 'Water', food: 'Food', oil: 'Oil', minerals: 'Minerals', uranium: 'Uranium ore', enriched: 'Enriched uranium' };
 // Alert levels by amount, on top of the time-until-empty warnings.
 // What a nation starts with instead of its ships on a map without a sea.
+// a computer nation earns and hits this much of what a player's does
+export const AI_HAND = 0.92;
 const LAND_START = { destroyer: ['rocket_artillery', 'aa_gun'], submarine: ['rocket_artillery', 'tank'], corvette: ['apc'] };
 const LOW_STOCK = { treasury: 500, water: 120, food: 120, oil: 120, minerals: 100 };
 const CRIT_STOCK = { treasury: 120, water: 35, food: 35, oil: 35, minerals: 25 };
@@ -305,10 +307,10 @@ export class Match extends EventTarget {
     const flagTex = new THREE.CanvasTexture(flag.canvas);
     flagTex.colorSpace = THREE.SRGBColorSpace;
     return {
-      index: i, nation, profile, name: p.name || nation.name, ai: !!p.ai, local: !!p.local, remote: !!p.remote, alive: true,
+      index: i, nation, profile, name: p.name || nation.name, ai: !!p.ai, local: !!p.local, remote: !!p.remote, alive: true, hand: p.ai ? AI_HAND : 1,
       color: nation.color, flag, flagTex,
       stocks: { uranium: 0, enriched: 0, ...profile.startStocks }, indices: { ...profile.indices }, indexTarget: { ...profile.indices },
-      population: profile.population, stability: 70, housing: profile.population, frustration: 0, hackedUntil: 0, hack: null,
+      population: profile.population, stability: 70, housing: profile.population, frustration: 0, hackedUntil: 0, hack: null, hackAt: 0,
       power: { supply: 0, demand: 0, ratio: 1 }, shortages: new Set(), rates: {}, low: {},
       mods: { build: 1, speed: 1, accuracy: 0.85, heal: 1, eff: 1, produce: 1 },
       upgrades: Object.fromEntries(Object.keys(RESEARCH).map((k) => [k, 0])),
@@ -515,7 +517,7 @@ export class Match extends EventTarget {
       x, z, y: 0, heading: opts.heading ?? 0, bank: 0,
       maxHp: Math.round(def.hp * (def.fixed ? 1 : dp.hp)), armor: def.armor, speed: def.speed,
       vision: def.vision, radar: def.radar || 0, stealth: def.stealth ?? 1,
-      dmgMult: (def.fixed ? 1 : dp.dmg) * p.profile.tech, tier,
+      dmgMult: (def.fixed ? 1 : dp.dmg) * p.profile.tech * p.hand, tier,
       weapons: weaponsOf(def).map((w) => ({ ...w, cd: Math.random() })),
       abilities: abilitiesOf(def).map((a) => ({ ...a, cd: 0 })),
       fuel: def.fuel || 0, maxFuel: def.fuel || 0, alt: AIR_ALT[defId] || 0,
@@ -588,7 +590,7 @@ export class Match extends EventTarget {
       id: this._takeId(opts), owner, kind: 'building', defId, def, domain: 'ground',
       x, z, y: h, heading: 0,
       maxHp: def.hp, hp: opts.constructed ? def.hp : def.hp * 0.2, armor: def.armor, vision: def.vision, radar: def.radar || 0, stealth: 1,
-      dmgMult: p.profile.tech,
+      dmgMult: p.profile.tech * p.hand,
       weapons: weaponsOf(def).map((w) => ({ ...w, cd: 0 })),
       abilities,
       constructed: !!opts.constructed, progress: opts.constructed ? 1 : 0, queue: [], rally: null,
@@ -1134,6 +1136,7 @@ export class Match extends EventTarget {
     if (!ab || ab.locked) return { ok: false, reason: 'Not available' };
     if (e.kind === 'building' && !e.constructed) return { ok: false, reason: 'Still under construction' };
     if (e.stun > this.time) return { ok: false, reason: `${e.def.name} does not respond for another ${fmtTime(e.stun - this.time)}` };
+    if (ab.id === 'hack' && p.hackAt > this.time) ab.cd = p.hackAt - this.time; // one hack per nation, not per university
     if (ab.cd > 0) return { ok: false, reason: `Ready in ${fmtTime(ab.cd)}` };
     if (e.salvoQ?.length) return { ok: false, reason: 'Still firing the last salvo' };
     let pts = (Array.isArray(point) ? point : point ? [point] : []).filter((q) => q && Number.isFinite(q.x) && Number.isFinite(q.z));
@@ -1167,6 +1170,7 @@ export class Match extends EventTarget {
     if (ab.id === 'hack' && !this.players.some((q) => q.alive && this.foes(q.index, p.index))) return { ok: false, reason: 'No rival to hack' };
     this.pay(p, cost);
     ab.cd = ab.cooldown || 0;
+    if (ab.id === 'hack') p.hackAt = this.time + ab.cd;
     if (ab.salvo) {
       // the first missile now, the rest one after another
       const first = this._launchOne(e, ab, pts[0]);
@@ -3342,7 +3346,7 @@ export class Match extends EventTarget {
     const delta = { treasury: 0, water: 0, food: 0, oil: 0, minerals: 0, uranium: 0, enriched: 0 };
     const bonus = { infrastructure: 0, education: 0, health: 0, entertainment: 0, logistics: 0 };
     for (const b of buildings) {
-      if (b.def.produce) for (const [k, v] of Object.entries(b.def.produce)) delta[k] += v * (prof.output[k] ?? 1) * eff * this.weather.output(k, p);
+      if (b.def.produce) for (const [k, v] of Object.entries(b.def.produce)) delta[k] += v * (prof.output[k] ?? 1) * eff * p.hand * this.weather.output(k, p);
       if (b.def.upkeep) for (const [k, v] of Object.entries(b.def.upkeep)) if (k !== 'oil' || hasOil) delta[k] -= v;
       if (b.def.index) for (const [k, v] of Object.entries(b.def.index)) bonus[k] += v * (bonus[k] > 20 ? 0.5 : 1) * eff;
     }
@@ -3358,7 +3362,7 @@ export class Match extends EventTarget {
     }
     const stab = p.stability / 100;
     // without a capitol the government barely collects taxes
-    delta.treasury += 18 * prof.taxRate * (p.population / 40) * (0.5 + stab) * (0.6 + 0.4 * eff) * (p.headless ? 0.35 : 1);
+    delta.treasury += 18 * prof.taxRate * (p.population / 40) * (0.5 + stab) * (0.6 + 0.4 * eff) * (p.headless ? 0.35 : 1) * p.hand;
     delta.water -= p.population * 0.055 * this.weather.mult('thirst', p);
     delta.food -= p.population * 0.05;
     const upkeepMult = 1.15 - 0.3 * (p.indices.logistics / 100);

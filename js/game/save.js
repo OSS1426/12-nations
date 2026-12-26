@@ -41,7 +41,7 @@ export function serialize(m, meta) {
     nationId: p.nation.id, name: p.name,
     stocks: p.stocks, indices: p.indices, indexTarget: p.indexTarget, population: r2(p.population), stability: r2(p.stability),
     housing: p.housing, frustration: r2(p.frustration), outrage: r2(p.outrage), weariness: r2(p.weariness), upgrades: p.upgrades,
-    stats: p.stats, alive: p.alive, fallen: p.fallen || null, capitolId: p.capitolId, home: p.home, hackedUntil: p.hackedUntil || 0, camoGen: p.camoGen || 0, superUsed: r2(p.superUsed || 0),
+    stats: p.stats, alive: p.alive, fallen: p.fallen || null, capitolId: p.capitolId, home: p.home, hackedUntil: p.hackedUntil || 0, hackAt: r2(p.hackAt || 0), camoGen: p.camoGen || 0, superUsed: r2(p.superUsed || 0),
     known: [...p.known.entries()], gasFound: [...p.gasFound], met: [...p.met], headless: !!p.headless, fightOn: !!p.fightOn,
   }));
   const entities = [];
@@ -137,7 +137,7 @@ export function restoreInto(m, s) {
     Object.assign(p, {
       stocks: { uranium: 0, enriched: 0, ...d.stocks }, indices: d.indices, indexTarget: d.indexTarget, population: d.population * (s.rules >= 8 ? 1 : 0.4), stability: d.stability,
       housing: d.housing, frustration: d.frustration || 0, outrage: d.outrage || 0, weariness: d.weariness || 0, upgrades: d.upgrades,
-      stats: d.stats, alive: d.alive, fallen: d.fallen, capitolId: d.capitolId, home: d.home, hackedUntil: (d.hackedUntil || 0), camoGen: (d.camoGen || 0), superUsed: d.superUsed || 0,
+      stats: d.stats, alive: d.alive, fallen: d.fallen, capitolId: d.capitolId, home: d.home, hackedUntil: (d.hackedUntil || 0), hackAt: d.hackAt || 0, camoGen: (d.camoGen || 0), superUsed: d.superUsed || 0,
       known: new Map(d.known || []), gasFound: new Set(d.gasFound || []), met: new Set(d.met || []), headless: !!d.headless, fightOn: !!d.fightOn,
     });
   });

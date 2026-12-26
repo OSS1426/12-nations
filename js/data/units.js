@@ -41,6 +41,14 @@ export const UNITS = {
     cost: { treasury: 520, minerals: 90, oil: 25 }, build: 13, from: ['factory'],
     upkeep: { treasury: 0.4, oil: 0.03 }, oilUse: 0.08,
   },
+  sam_launcher: {
+    name: 'Missile anti-aircraft', domain: 'ground', cat: 'Ground',
+    role: 'Air defence missiles on wheels, with their own radar. Hits aircraft and cruise missiles from far away, one heavy missile at a time.',
+    hp: 380, armor: 0.2, speed: 7, vision: 34, radar: 85,
+    weapon: { kind: 'sam', range: 74, minRange: 12, dmg: 130, rof: 0.32, targets: 'am', shotCost: { treasury: 35, minerals: 5 } },
+    cost: { treasury: 1050, minerals: 190, oil: 40 }, build: 19, from: ['factory'],
+    upkeep: { treasury: 0.6, oil: 0.03 }, oilUse: 0.1,
+  },
   apc: {
     name: 'Armored carrier', domain: 'ground', cat: 'Ground',
     role: 'Fast armoured transport. Deploys a soldier squad on the spot.',

@@ -85,7 +85,8 @@ export class HUD {
         ${this.m.tutorial ? '' : `<button data-act="panel" data-panel="super" class="super" id="superBtn" title="Super weapon: once in every match">${icon('super')}<span>Super</span><i class="charge"></i></button>`}
         <button data-act="home">${icon('home')}<span>Capitol</span></button>
         ${this.m.multiplayer ? `<button data-act="panel" data-panel="allies" id="allyBtn" title="Alliances">${icon('handshake')}<span>Alliances</span><i class="badge" id="allyBadge" hidden></i></button>
-        <button data-act="panel" data-panel="chat" id="chatBtn" title="Chat">${icon('chat')}<span>Chat</span><i class="badge" id="chatBadge" hidden></i></button>` : ''}
+        <button data-act="panel" data-panel="chat" id="chatBtn" title="Chat">${icon('chat')}<span>Chat</span><i class="badge" id="chatBadge" hidden></i></button>
+        <button data-act="mic" id="micBtn" class="mic off" title="Voice chat: tap to join, then to switch your microphone on and off">${icon('micoff')}<span>Voice</span><i class="badge" id="micBadge" hidden></i></button>` : ''}
       </nav>
       <aside class="side" id="side" hidden></aside>
       <div class="inflight" id="inflight"></div>
@@ -93,6 +94,8 @@ export class HUD {
         <div class="banner tsunami" id="wavebar" hidden></div>
         <div class="banner steer" id="steerbar" hidden>${icon('super')}<span><b>Steer the ray!</b><small> Move the mouse or your finger</small></span></div>
         <div class="banner hold" id="holdbar" hidden></div>
+        <div class="banner callbar" id="callbar" hidden></div>
+        <div class="speakers" id="speakers" hidden></div>
         <div class="banner offer" id="offerbar" hidden></div>
         <div class="banner" id="followbar" hidden></div>
         <div class="modebar" id="modebar" hidden></div>
@@ -114,7 +117,7 @@ export class HUD {
       res: $('res'), stab: $('stab'), clock: $('clock'), wx: $('wx'), side: $('side'), inflight: $('inflight'), toasts: $('toasts'),
       followbar: $('followbar'), modebar: $('modebar'), planbanner: $('planbanner'), sel: $('sel'), mm: $('mm'),
       modal: $('modal'), hotBadge: $('hotBadge'), planBtn: $('planBtn'), camfab: $('camfab'), coach: $('coach'),
-      picker: $('picker'), hackbox: $('hackbox'), spectator: $('spectator'), holdbar: $('holdbar'), wavebar: $('wavebar'), superBtn: $('superBtn'), title: $('title'), steerbar: $('steerbar'), offerbar: $('offerbar'), allyBadge: $('allyBadge'), chatBadge: $('chatBadge'), lasso: $('lasso'), multiBtn: $('multiBtn'), multiBadge: $('multiBadge'), deployBtn: $('deployBtn'), deployBadge: $('deployBadge'),
+      picker: $('picker'), hackbox: $('hackbox'), spectator: $('spectator'), holdbar: $('holdbar'), wavebar: $('wavebar'), superBtn: $('superBtn'), title: $('title'), steerbar: $('steerbar'), offerbar: $('offerbar'), callbar: $('callbar'), speakers: $('speakers'), micBtn: $('micBtn'), micBadge: $('micBadge'), allyBadge: $('allyBadge'), chatBadge: $('chatBadge'), lasso: $('lasso'), multiBtn: $('multiBtn'), multiBadge: $('multiBadge'), deployBtn: $('deployBtn'), deployBadge: $('deployBadge'),
     };
     this.mmBase = this.m.world.minimapImage(200);
     this.fogCanvas = document.createElement('canvas');
@@ -228,9 +231,15 @@ export class HUD {
   }
 
   // ---------------------------------------------------------------- chat and alliances
-  setChat(chat) {
+  setChat(chat, voice) {
     this.chat = chat;
-    this.talk = new TalkPanel(this, chat);
+    this.voice = voice;
+    this.talk = new TalkPanel(this, chat, voice);
+    voice.addEventListener('change', () => this.renderVoice());
+    voice.addEventListener('speaking', () => this.renderSpeakers());
+    voice.addEventListener('note', (e) => this.toast({ text: e.detail }));
+    voice.addEventListener('joined', (e) => { if (!(this.panel === 'chat' && this.talk.tab === 'voice')) this.voiceToast(e.detail); });
+    this.ringT = setInterval(() => { if (voice.call && voice.call.state !== 'on') this.sound?.ui(voice.call.state === 'in' ? 'ring' : 'dial'); }, 2200);
     chat.addEventListener('change', () => this.renderBadges());
     chat.addEventListener('message', (e) => {
       const { item, tab } = e.detail;
@@ -248,6 +257,48 @@ export class HUD {
     el.innerHTML = `<img class="flag sm" alt="" src="${p.flag.url}"><span><b translate="no">${esc(p.name)}</b> ${tab === 'ally' ? '<i>Secret</i> ' : ''}<span ${item.quick ? '' : 'translate="no"'} dir="auto">${esc(item.quick ? QUICK[item.quick] || '' : item.tr || item.text)}</span></span>`;
     el.addEventListener('click', () => { el.remove(); this.openTalk(tab); });
     this._pushToast(el, 6500);
+  }
+
+  // Someone is in the group voice room: a tap opens it.
+  voiceToast(p) {
+    const el = document.createElement('button');
+    el.className = 'toast chat ally';
+    el.innerHTML = `<img class="flag sm" alt="" src="${p.flag.url}"><span><b translate="no">${esc(p.name)}</b> <span>is in the group voice chat</span></span>`;
+    el.addEventListener('click', () => { el.remove(); this.openTalk('voice'); });
+    this.sound?.ui('chat');
+    this._pushToast(el, 6000);
+  }
+
+  // The microphone at the side, and the banner of a call that waits for an answer.
+  renderVoice() {
+    const v = this.voice, b = this.el.micBtn, c = v.call, n = v.members.size, bar = this.el.callbar;
+    b.classList.toggle('on', v.live);
+    b.classList.toggle('off', !v.live);
+    b.classList.toggle('in', v.busy);
+    const face = `${v.live}${v.hold}`;
+    if (face !== this.micFace) { this.micFace = face; b.querySelector('svg').outerHTML = icon(v.live ? 'mic' : 'micoff'); b.querySelector('span').textContent = v.hold ? 'Private' : 'Voice'; b.setAttribute('aria-pressed', v.live); }
+    this.el.micBadge.hidden = !n || v.hold;
+    this.el.micBadge.textContent = n;
+    this.sound?.duck(v.busy);
+    const key = c && c.state !== 'on' && !(this.panel === 'chat' && this.talk.tab === 'voice') ? `${c.id}${c.state}` : '';
+    if (key !== this.callShown) {
+      this.callShown = key;
+      bar.hidden = !key;
+      if (key) {
+        const p = this.m.players[c.seat];
+        bar.innerHTML = `<img class="flag sm" alt="" src="${p.flag.url}"><span><b translate="no">${esc(p.name)}</b> <small>${c.state === 'in' ? 'wants a private voice call with you' : 'Calling… waiting for an answer'}</small></span>${c.state === 'in' ? `<button class="btn pick" data-act="talk" data-v="accept">${icon('phone')} Accept</button><button class="btn hang" data-act="talk" data-v="decline">${icon('hangup')} Decline</button>` : '<button class="btn hang" data-act="talk" data-v="hangup">Cancel</button>'}`;
+        if (c.state === 'in') this.sound?.ui('ring');
+      }
+    }
+    this.renderSpeakers();
+  }
+
+  renderSpeakers() {
+    const list = [...this.voice.speaking].map((s) => this.m.players[s]), key = list.map((p) => p.index).join();
+    if (key === this.speakShown) return;
+    this.speakShown = key;
+    this.el.speakers.hidden = !key;
+    this.el.speakers.innerHTML = list.map((p) => `<span>${icon('mic')}<img class="flag sm" alt="" src="${p.flag.url}"><b translate="no">${esc(p.name)}</b></span>`).join('');
   }
 
   openTalk(tab) {
@@ -300,6 +351,8 @@ export class HUD {
   dispose() {
     this.guide?.dispose();
     this.talk?.dispose();
+    clearInterval(this.ringT);
+    this.sound?.duck(false);
     this.allies?.dispose();
     this.hideTip();
     clearTimeout(this.holdT);
@@ -324,6 +377,7 @@ export class HUD {
     switch (a) {
       case 'panel': this.togglePanel(d.panel); break;
       case 'closeside': this.togglePanel(null); break;
+      case 'mic': if (this.voice?.busy) this.voice.toggle(); else this.openTalk('voice'); break;
       case 'super-foe': this.aimSuper(+d.i); break;
       case 'super-later': this.closeModal(); break;
       case 'super-now': {
@@ -469,6 +523,7 @@ export class HUD {
     if (name === 'plan' && this.panel === 'plan' && !this.planner.active) this.planner.toggle(true);
     this.renderSide(true);
     this.renderOffer();
+    if (this.voice) this.renderVoice(); // a waiting call shows in the panel or as a banner
   }
 
   // ---------------------------------------------------------------- update
@@ -1384,7 +1439,7 @@ export class HUD {
       </div>`);
   }
 
-  // Save to one of the 3 slots (online for signed-in players: load it on any device).
+  // Save to one of the slots (online for signed-in players: load it on any device).
   async saveModal() {
     if (!this.saves) return;
     if (!this.m.multiplayer) this.m.paused = true;

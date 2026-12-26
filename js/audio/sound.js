@@ -32,6 +32,14 @@ export class Sound {
   get muted() { return !this.settings.sfx; }
   get musicOn() { return this.settings.music; }
 
+  // Quieter music while people talk.
+  duck(on) {
+    if (this.ducked === on) return;
+    this.ducked = on;
+    if (this.musicBus) this.musicBus.gain.setTargetAtTime(this._musicLevel(), this.ctx.currentTime, 0.4);
+  }
+  _musicLevel() { return this.settings.music ? (this.ducked ? 0.16 : 0.55) : 0; }
+
   _save() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings)); } catch { /* storage unavailable */ } }
 
   toggle() {
@@ -44,7 +52,7 @@ export class Sound {
   toggleMusic() {
     this.settings.music = !this.settings.music;
     this._save();
-    if (this.musicBus) this.musicBus.gain.setTargetAtTime(this.settings.music ? 0.55 : 0, this.ctx.currentTime, 0.4);
+    if (this.musicBus) this.musicBus.gain.setTargetAtTime(this._musicLevel(), this.ctx.currentTime, 0.4);
   }
 
   // Browsers only allow audio after a tap or key press.
@@ -74,7 +82,7 @@ export class Sound {
     this.reverbIn.gain.value = 0.5;
     this.reverbIn.connect(this.reverb).connect(this.master);
     this.musicBus = c.createGain();
-    this.musicBus.gain.value = this.settings.music ? 0.55 : 0;
+    this.musicBus.gain.value = this._musicLevel();
     this.musicBus.connect(this.master);
     this.musicVerb = c.createGain();
     this.musicVerb.gain.value = 0.6;
@@ -555,6 +563,8 @@ export class Sound {
     switch (kind) {
       case 'click': T(0, 1800, 0.03, 0.05, 'triangle'); break;
       case 'chat': T(0.0, 1046, 0.07, 0.07, 'sine'); T(0.08, 1568, 0.12, 0.06, 'sine'); break;
+      case 'ring': for (let i = 0; i < 6; i++) T(i * 0.09, i % 2 ? 1175 : 932, 0.09, 0.09, 'triangle'); break;
+      case 'dial': T(0, 425, 0.7, 0.05, 'sine'); break;
       case 'select': this._radio(t, 0.04); T(0.02, 1320, 0.06, 0.06, 'square'); T(0.09, 1760, 0.07, 0.05, 'square'); break;
       case 'move': this._radio(t, 0.05); T(0.03, 990, 0.08, 0.06, 'square'); T(0.12, 1320, 0.1, 0.05, 'square'); break;
       case 'attack': this._radio(t, 0.06); T(0.03, 660, 0.07, 0.07, 'sawtooth'); T(0.1, 660, 0.07, 0.07, 'sawtooth'); T(0.17, 990, 0.12, 0.06, 'sawtooth'); break;

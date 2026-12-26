@@ -24,6 +24,10 @@ export const GUIDE = {
     how: ['It shoots at aircraft, drones and cruise missiles by itself.', 'Let it drive with your tanks, or park it next to your power plants.', 'It cannot hit anything on the ground: never send it alone.'],
     good: ['drone', 'helicopter', 'fighter'], with: ['tank', 'radar'], bad: ['tank', 'soldiers'],
   },
+  sam_launcher: {
+    how: ['It fires guided missiles at aircraft and cruise missiles up to 74 away: twice as far as the anti-aircraft gun.', 'Its own radar finds them, so it also works away from your base. Park it to move the shield where you need it.', 'It cannot hit what flies right above it: keep an anti-aircraft gun beside it.'],
+    good: ['fighter', 'helicopter', 'airlifter'], with: ['aa_gun', 'tank', 'radar'], bad: ['tank', 'soldiers', 'rocket_artillery'],
+  },
   apc: {
     how: ['Drive close to the target, then press Deploy: a squad of soldiers jumps out on the spot.', 'It is the fastest vehicle on land: use it to raid mines, oil fields and farms.', 'Do not duel with tanks.'],
     good: ['soldiers', 'builder', 'mine'], with: ['soldiers', 'tank'], bad: ['tank', 'helicopter'],
@@ -218,6 +222,11 @@ export const TOPICS = [
     '<b>Plan</b> queues a coordinated operation, then launch it with <b>Command</b>. Destroy every enemy <b>capitol</b> and the nation must surrender or fight on to its last unit.',
     '<b>The 360° button</b> in the corner follows your selected unit. Drag to orbit.',
   ] },
+  { id: 'solo', icon: 'robot', title: 'Playing against the computer', items: [
+    'The computer starts calmly and grows bolder as the battle goes on: use the first minutes to build homes, industry and air defence.',
+    'Easy sends one attack at a time, Normal adapts to you, Hard comes from land, sea and air at once.',
+    'Attacks grow with time, and its nuclear missiles and super weapon come last. Strike its industry early to slow it down.',
+  ] },
   { id: 'economy', icon: 'treasury', title: 'Economy and building', items: [
     '<b>The first five minutes</b>: a mine, a second farm, a power plant, then a war factory. Soldiers alone do not win.',
     '<b>Builders build everything.</b> Pick a building and tap your territory. Extra sites join the builder\'s job list; tap a site\'s × to cancel it with a refund. Builders also repair damaged buildings on their own.',
@@ -252,8 +261,11 @@ export const TOPICS = [
     'The <b>Super</b> button on the left rail fills up as your stores grow. When it glows light blue, press it, choose an opponent, tap the target and press Fire.',
     'A capitol at full strength survives a super weapon, but only just. Follow up with your army.',
   ] },
-  { id: 'rivals', icon: 'handshake', title: 'Rivals: chat and alliances', items: [
+  { id: 'rivals', icon: 'handshake', title: 'Rivals: chat, voice and alliances', items: [
+    '<b>Computer players</b>: in the lobby the host ticks <b>AI</b> beside an open seat. The computer takes a random nation there, and the host sets its level.',
     '<b>Chat</b> (left rail): write in your own language. Everyone reads it in the language of their profile, and can open the original.',
+    '<b>Voice</b> (the microphone on the left rail): join the group voice chat. Green: everyone in it hears you. Red: your microphone is off.',
+    '<b>Private voice call</b>: open Chat, then Voice, and choose a player. They have to accept first, and nobody else hears you.',
     '<b>Alliances</b> (the handshake on the left rail): choose a player and the kind of alliance. You can have one ally, and at least three nations must still be in the battle.',
     '<b>Take down one opponent together</b>: the alliance ends by itself when that nation has fallen.',
     '<b>A team of two</b> lasts until one of you breaks it. If you are the last two standing, you win together.',
